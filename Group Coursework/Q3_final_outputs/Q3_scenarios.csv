@@ -1,0 +1,5 @@
+Scenario,Entire-home units,Private-room units,Mixed overlap deducted,Estimated units,Reduction vs A (%)
+A: No matching,34021,14501,0,48522,0.0
+B: Private-room matching,34021,12210,0,46231,4.721569597296072
+C: Plus unique mixed matching,34021,12210,86,46145,4.898808787766374
+D: Supplementary entire-home check,33810,12210,86,45934,5.333663080664441

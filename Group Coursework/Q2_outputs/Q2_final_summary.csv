@@ -1,0 +1,19 @@
+Indicator,Value
+Total observed hosts,51348.0
+Classified hosts,51348.0
+Unclassified hosts,0.0
+A (all scale),4939.0
+B (all intensity),8324.0
+A and B direct overlap,1434.0
+C (additional composite),357.0
+Scale weight,0.55
+Intensity weight,0.44999999999999996
+HPI threshold,60.0
+Potential professional hosts,12186.0
+Professional share of classified hosts (%),23.73218041598504
+Professional listings,48870.0
+Professional share of classified listings (%),53.14613828653457
+Fixed-weight scenario minimum,7952.0
+Fixed-weight scenario maximum,14533.0
+Joint scenario minimum,7676.0
+Joint scenario maximum,14941.0

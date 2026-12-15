@@ -1,0 +1,12 @@
+Indicator,Reproduced,Original snapshot reference,Matches reference
+All listings,91954.0,91954.0,True
+All host accounts,51348.0,51348.0,True
+Selected scale weight,0.55,0.55,True
+Potential professional accounts,12186.0,12186.0,True
+Potentially affected listings,48870.0,48870.0,True
+Scenario A,48522.0,48522.0,True
+Scenario B,46231.0,46231.0,True
+Scenario C,46145.0,46145.0,True
+Scenario D,45934.0,45934.0,True
+Entire-home units (D),33810.0,33810.0,True
+Feasible joint sensitivity scenarios,225.0,225.0,True

@@ -1,0 +1,4191 @@
+---
+date: last-modified
+title: 'London''s Airbnb Market: Growth, Professionalisation and Potential Regulatory
+  Impacts'
+execute:
+  echo: false
+  freeze: false
+  cache: false
+  error: false
+  eval: true
+format:
+  html:
+    code-copy: true
+    code-link: true
+    toc: true
+    toc-title: On this page
+    toc-depth: 2
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+  pdf:
+    include-in-header:
+      text: '\addtokomafont{disposition}{\rmfamily}
+
+        '
+    papersize: a4
+    geometry:
+    - top=25mm
+    - left=40mm
+    - right=30mm
+    - bottom=25mm
+    - heightrounded
+    toc: true
+    number-sections: true
+    colorlinks: true
+    highlight-style: github
+    toc-depth: 3
+jupyter: python3
+subtitle: A Reproducible Spatial Data Analysis
+lang: en-GB
+---
+
+
+
+**Group name:** Five Guys
+
+## Declaration of Authorship {.unnumbered .unlisted}
+
+We, Five Guys, pledge our honour that the work presented in this assessment is our own. Where information has been derived from other sources, we confirm that this has been indicated in the work. Where a Large Language Model such as ChatGPT has been used we confirm that we have made its contribution to the final submission clear.
+
+Date: 2026.12.14
+
+Student Numbers: 
+Guanrong Chen: 26154243
+Yang Han: 26055968
+Yaqi Yang: 26075155
+Yueyan Pan: 26043530
+Chenxi Yu: 26130486
+
+## Declaration of Generative AI Use {.unnumbered .unlisted}
+
+During this coursework, we used ChatGPT (OpenAI) as a supporting tool at different stages of our research, coding and documentation.
+
+At the beginning of the research, we used AI to help us understand the social and policy context of the research questions and develop a better understanding of London's Airbnb market. As non-native English speakers, we also used AI to clarify unfamiliar academic terminology and reduce misunderstandings arising from differences between Chinese and English. Brainstorming with AI helped us explore alternative analytical approaches, develop our ideas and encourage critical thinking.
+
+During the programming and visualisation process, we used AI to assist with debugging, identifying coding errors, improving code readability and organising Python scripts. It also helped us refine the presentation of figures and tables.
+
+Specifically, in the potentially affected properties analysis, ChatGPT was used in Scenario D to assist in screening and comparing listing descriptions, including information about room numbers, room sizes, bed types and dimensions, to help identify potentially duplicated entire-home listings. This assistance was separate from the formal Python matching criteria.
+
+During the final stage, we used AI to proofread our written work, correct grammatical errors, improve unclear expressions and organise the formatting and structure of the document.
+
+We recognise that AI-generated suggestions may contain inaccuracies, oversimplifications or inappropriate assumptions. AI outputs were treated as suggestions rather than definitive answers and were subject to our own review and judgement. We remain collectively responsible for the final methodological decisions, data analysis, interpretation of results, accuracy of references and all submitted content.
+
+## Priorities for Feedback {.unnumbered .unlisted}
+
+We would particularly appreciate feedback on the methodological validity of our host professionalisation framework, the assumptions underlying our residential property matching scenarios, and the reproducibility and computational efficiency of our analysis. We would also welcome suggestions on how to improve the communication of uncertainty in our findings.
+
+{{< pagebreak >}}
+
+
+# Introduction
+
+Using the September 2026 Inside Airbnb snapshot, this analysis supports the Mayor’s policy briefing through three questions: market dynamics (Q1), identification of potentially professional host accounts (Q2), and conditional residential-unit estimation (Q3). The results inform Q4–Q5 in the separate briefing.
+
+# Data Sources and Computational Environment
+
+The analysis uses the London listings snapshot dated 17 September 2026 (Inside Airbnb, 2026), downloaded from [UCL CASA ORCA](https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz), and the London Boroughs geospatial dataset (Ordnance Survey, n.d.), available through [London Datastore](https://data.london.gov.uk/dataset/london-boroughs-e55pw) and its [direct GeoPackage download](https://data.london.gov.uk/download/e55pw/9502cdec-5df0-46e3-8aa1-2b5c5233a31f/London_Boroughs.gpkg). Only listings data, not a separate reviews file, are used. Boundaries are projected to EPSG:27700.
+
+The analysis is implemented in Python. Python and package versions are printed below. Run sequentially from a fresh kernel in the course container. Inputs are read from relative paths or downloaded using the configured URLs; gzip-compressed listings are decompressed before SHA-256 verification. The download links are configured, but a fresh download and fingerprint check remain to be tested. Outputs are saved in `Q1_outputs/`, `Q2_outputs/` and `Q3_final_outputs/`. Q3 inherits Q2 classifications; detailed listing-level audit exports are disabled by default.
+
+```{python}
+#| label: setup-input-check
+#| echo: true
+# Configure the Matplotlib cache before importing any plotting package.
+import os
+import sys
+import re
+import html
+import hashlib
+import gzip
+import tempfile
+from pathlib import Path
+from urllib.request import urlopen
+from shutil import copyfileobj
+from importlib.metadata import version
+
+os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "fsds_mpl_config"))
+Path(os.environ["MPLCONFIGDIR"]).mkdir(parents=True, exist_ok=True)
+
+import numpy as np
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch, PathPatch, Rectangle
+from matplotlib.path import Path as PlotPath
+from matplotlib.colors import ListedColormap, BoundaryNorm, LinearSegmentedColormap
+from matplotlib.lines import Line2D
+from matplotlib.gridspec import GridSpec
+from matplotlib.ticker import StrMethodFormatter, PercentFormatter
+from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
+from scipy.spatial.distance import cdist
+from scipy.cluster.hierarchy import linkage, fcluster
+from pyproj import Transformer
+from IPython.display import display
+
+# Configure public direct-download URLs before submission. No expiring or private URLs.
+LISTINGS_URL = os.environ.get("FSDS_LISTINGS_URL", "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz")
+BOUNDARY_URL = os.environ.get("FSDS_BOUNDARY_URL", "https://data.london.gov.uk/download/e55pw/9502cdec-5df0-46e3-8aa1-2b5c5233a31f/London_Boroughs.gpkg")
+EXPECTED_SHA256 = {
+    "listings.csv": "64db0268cf3563498ca27e1094084b6b8ae8014310be668f418ad15996619a03",
+    "London_Boroughs.gpkg": "cf6ece69fbb91162e891a8b1685beeb0a0add20a9d7378f96e069ce6e2d8acbf",
+}
+# Set False only for a deliberate input update; re-check all results afterwards.
+REQUIRE_ORIGINAL_SNAPSHOT = True
+EXPORT_LISTING_LEVEL_AUDITS = False
+
+
+def file_sha256(path):
+    """Compute an input fingerprint without loading the file into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def acquire_input(filename, url):
+    """Use the local pinned file or download and validate it atomically."""
+    candidates = [Path(filename), Path("data") / filename]
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        if not url:
+            raise FileNotFoundError(
+                f"Missing {filename}. Add the original file locally or configure its public direct-download URL in setup."
+            )
+        path = candidates[1]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".part")
+        try:
+            with urlopen(url, timeout=120) as response, temporary.open("wb") as stream:
+                if url.lower().endswith(".gz"):
+                    with gzip.GzipFile(fileobj=response) as decompressed:
+                        copyfileobj(decompressed, stream)
+                else:
+                    copyfileobj(response, stream)
+            if REQUIRE_ORIGINAL_SNAPSHOT and file_sha256(temporary) != EXPECTED_SHA256[filename]:
+                raise ValueError(f"Download of {filename} does not match the original snapshot. Check the direct link.")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    digest = file_sha256(path)
+    if digest != EXPECTED_SHA256[filename]:
+        if REQUIRE_ORIGINAL_SNAPSHOT:
+            raise ValueError(f"{path} is not the original input. Check the file or explicitly allow a deliberate update.")
+        print(f"WARNING: using an updated input: {path}")
+    print(f"Input: {path} | SHA-256: {digest}")
+    return path
+
+
+LISTINGS_FILE = acquire_input("listings.csv", LISTINGS_URL)
+BOUNDARY_FILE = acquire_input("London_Boroughs.gpkg", BOUNDARY_URL)
+
+Q1_OUT = Path("Q1_outputs")
+Q2_OUT = Path("Q2_outputs")
+Q3_OUT = Path("Q3_final_outputs")
+for folder in (Q1_OUT, Q2_OUT, Q3_OUT):
+    folder.mkdir(parents=True, exist_ok=True)
+
+print("Python:", sys.version.split()[0])
+for package in ("pandas", "numpy", "matplotlib", "geopandas", "scipy", "pyproj", "ipykernel"):
+    print(f"{package}: {version(package)}")
+
+# Read the common numeric/metadata columns once. Load larger text fields only in Q3.
+Q1_COLUMNS = ["id", "host_id", "room_type", "neighbourhood_cleansed", "latitude",
+              "longitude", "first_review", "last_review", "last_scraped"]
+Q2_COLUMNS = ["id", "host_id", "room_type", "estimated_occupancy_l365d",
+              "neighbourhood_cleansed", "latitude", "longitude"]
+common_columns = list(dict.fromkeys(Q1_COLUMNS + Q2_COLUMNS))
+listings_raw = pd.read_csv(LISTINGS_FILE, usecols=common_columns, low_memory=False)
+london_boundaries = gpd.read_file(BOUNDARY_FILE, layer="london_boroughs").to_crs(27700)
+assert len(london_boundaries) == 33 and london_boundaries["name"].is_unique
+
+_initial_plot_settings = plt.rcParams.copy()
+
+
+def save_figure(fig, output_dir, filename, *, facecolor=None):
+    """Save a figure to its question-specific directory, display it, and release memory."""
+    fig.tight_layout()
+    kwargs = {"facecolor": facecolor} if facecolor is not None else {}
+    fig.savefig(output_dir / filename, dpi=300, bbox_inches="tight", **kwargs)
+    plt.show()
+    plt.close(fig)
+```
+
+# Market Dynamics and Spatial Patterns
+
+Six figures examine reconstructed market growth, borough counts, land-area density, first-review cohorts and host concentration. Historical activity is inferred from the September 2026 snapshot rather than observed historical inventories.
+
+## Data Preparation and Cleaning
+
+The listing is the primary unit of analysis in Q1. Records with missing listing identifiers are removed, and duplicate listing IDs are excluded to prevent double counting.
+
+Review and scraping dates are converted into a consistent datetime format, with invalid date values treated as missing. Missing values are examined before applying analysis-specific eligibility criteria.
+
+For the historical review-span analysis, listings must have valid first and last review dates, with the first review occurring no later than the last review. Listings that fail these conditions are excluded from the historical reconstruction but retained in the cleaned snapshot for analyses that do not require review dates.
+
+This approach avoids unnecessarily excluding listings from the current market analysis while maintaining consistent eligibility criteria for historical comparisons. However, the exclusion of listings without valid review dates may introduce selection bias, particularly for properties with limited or no recorded review activity.
+
+```{python}
+#| label: q1-cell-01
+# Select Q1 columns before applying the original Q1-specific cleaning rules.
+q1_listings = listings_raw[Q1_COLUMNS].copy()
+print('Raw rows:', len(q1_listings), 'Duplicate IDs:', q1_listings.id.duplicated().sum())
+q1_listings = q1_listings.dropna(subset=['id']).drop_duplicates('id').copy()
+for col in ['first_review', 'last_review', 'last_scraped']:
+    q1_listings[col] = pd.to_datetime(q1_listings[col], errors='coerce')
+print('Snapshot dates:', q1_listings.last_scraped.min(), q1_listings.last_scraped.max())
+display(q1_listings.isna().sum().to_frame('Missing'))
+q1_boroughs = london_boundaries.copy()
+q1_review_valid = (q1_listings.first_review.notna() & q1_listings.last_review.notna()
+                   & (q1_listings.first_review <= q1_listings.last_review))
+print('Excluded from review-span analysis:', (~q1_review_valid).sum())
+```
+
+## Temporal Trends in Listing Numbers
+
+### Methodology
+
+To examine the temporal development of London's Airbnb market, annual listing activity is reconstructed between 2012 and 2026 using the first and last review dates recorded in the September 2026 snapshot.
+
+A listing is classified as active in a given year if that year falls within its first-to-last review interval, including both endpoint years. The number of unique listing IDs satisfying this condition is then calculated for each year.
+
+Year-on-year growth rates are calculated as the percentage change in estimated listing counts relative to the preceding year.
+
+This review-span approach provides a consistent proxy for historical market activity in the absence of longitudinal listing records. However, it assumes continuous activity between the first and last reviews and cannot identify listings that were removed before the September 2026 snapshot. The reconstructed counts therefore represent historical activity among listings retained in the current dataset rather than the complete historical Airbnb market.
+
+The estimated annual listing count is defined as:
+
+$$
+N_t=\sum_{i=1}^{n}\mathbf{1}(F_i\leq t\leq L_i)
+$$
+
+where $F_i$ and $L_i$ denote the first and last review
+years of listing $i$, respectively.
+
+The year-on-year growth rate is calculated as:
+
+$$
+g_t=\frac{N_t-N_{t-1}}{N_{t-1}}\times100\%
+$$
+
+```{python}
+#| label: q1-cell-03
+df_time = q1_listings.loc[q1_review_valid,['id','first_review','last_review']].copy()
+df_time['first_year']=df_time.first_review.dt.year
+df_time['last_year']=df_time.last_review.dt.year
+```
+
+```{python}
+#| label: q1-cell-04
+years = range(2012, 2027)
+
+annual_counts = []
+
+for year in years:
+    active = df_time[
+        (df_time["first_year"] <= year) &
+        (df_time["last_year"] >= year)
+    ]
+
+    annual_counts.append({
+        "year": year,
+        "active_listings": active["id"].nunique()
+    })
+
+annual_df = pd.DataFrame(annual_counts)
+
+# Calculate year-on-year growth rate
+annual_df["growth_rate"] = (
+    annual_df["active_listings"].pct_change() * 100
+)
+
+display(annual_df.round(2))
+annual_df.to_csv(Q1_OUT / "annual_growth.csv",index=False)
+```
+
+```{python}
+#| label: fig-market-growth
+#| fig-cap: "Review-based reconstruction of annual listing activity and growth."
+
+# Create figure
+fig, ax1 = plt.subplots(figsize=(13, 6))
+
+# Bar chart: annual listing counts
+ax1.bar(
+    annual_df["year"],
+    annual_df["active_listings"],
+    color="#78A9D1",
+    alpha=0.85,
+    label="Estimated Active Listings"
+)
+
+ax1.set_xlabel("Year", fontsize=12)
+ax1.set_ylabel("Estimated Active Listings", fontsize=12)
+ax1.set_xticks(annual_df["year"])
+ax1.tick_params(axis="x", rotation=45)
+
+# Create second Y-axis
+ax2 = ax1.twinx()
+
+# Line chart: annual growth rate
+ax2.plot(
+    annual_df["year"],
+    annual_df["growth_rate"],
+    color="#E07B39",
+    marker="o",
+    linewidth=2.5,
+    label="Year-on-Year Growth Rate"
+)
+
+ax2.set_ylabel("Year-on-Year Growth Rate (%)", fontsize=12)
+
+# Title
+ax1.set_title(
+    "Estimated Review-Span Airbnb Listings in London (2012–2026)",
+    fontsize=15,
+    pad=15
+)
+
+# Combine legends
+h1, l1 = ax1.get_legend_handles_labels()
+h2, l2 = ax2.get_legend_handles_labels()
+
+ax1.legend(h1 + h2, l1 + l2, loc="upper left")
+
+# Grid
+ax1.grid(axis="y", alpha=0.2)
+ax1.set_axisbelow(True)
+
+plt.tight_layout()
+fig.savefig(Q1_OUT / "Figure1_growth.png",dpi=200,bbox_inches="tight")
+plt.show()
+plt.close(fig)
+```
+
+See @fig-market-growth for the corresponding visual output.
+
+### Results and Interpretation
+
+Estimated listings rose from 361 in 2012 to 13,354 in 2019, fell by 9.49% in 2020 and reached 38,713 in 2025. Growth exceeded 38% in 2022 and 2023. The partial 2026 count is 44,363. The pandemic coincides with the decline, but causation is not established. Survivorship bias and incomplete 2026 coverage limit historical comparisons.
+
+## Geographical Distribution of Listings
+
+### Methodology
+
+To examine the geographical distribution of London's Airbnb market, estimated annual listing counts are aggregated across London's 33 borough-level administrative areas between 2012 and 2026.
+
+The analysis applies the same review-span eligibility criteria as Figure 1. Listings are assigned to administrative areas using the `neighbourhood_cleansed` variable, and unique listing IDs are counted within each area for each year.
+
+Annual spatial patterns are visualised using choropleth maps with eight fixed colour classes. Classification thresholds are based on rounded pooled octiles across boroughs and years, allowing a common classification scheme to be applied throughout the study period.
+
+Using consistent thresholds ensures that the same colour represents the same range of listing counts in every year, facilitating direct visual comparison of geographical patterns over time.
+
+However, historical locations are inferred from the borough assignments recorded in the September 2026 snapshot rather than independently observed historical locations.
+
+```{python}
+#| label: fig-borough-distribution
+#| fig-cap: "Reconstructed listing counts by London borough and year."
+output_dir = Q1_OUT
+boundaries = q1_boroughs[["name","hectares","nonld_area","geometry"]].__geo_interface__["features"]
+columns = ["id", "neighbourhood_cleansed", "first_review", "last_review"]
+listings = q1_listings[columns].copy()
+first = pd.to_datetime(listings["first_review"], errors="coerce")
+last = pd.to_datetime(listings["last_review"], errors="coerce")
+valid = first.notna() & last.notna() & (first <= last)
+names = [feature["properties"]["name"] for feature in boundaries]
+assert len(names) == len(set(names)) == 33
+assert listings.loc[valid, "neighbourhood_cleansed"].isin(names).all()
+years = range(2012, 2027)
+counts = pd.DataFrame(index=pd.Index(sorted(names), name="borough"))
+for year in years:
+    active = valid & (first.dt.year <= year) & (last.dt.year >= year)
+    totals = listings.loc[active].groupby("neighbourhood_cleansed")["id"].nunique()
+    counts[year] = totals.reindex(counts.index, fill_value=0)
+print("Excluded rows with missing or invalid review intervals:", (~valid).sum())
+print("London totals:", counts.sum().to_dict())
+
+q1_annual_borough_counts = counts.copy()
+q1_annual_borough_counts.to_csv(Q1_OUT / "annual_borough_counts.csv")
+
+
+# Rounded pooled octile thresholds, in listings per borough.
+upper = [15, 50, 100, 200, 330, 600, 1000]
+labels = ["0–15", "16–50", "51–100", "101–200", "201–330", "331–600", "601–1,000", "1,001+"]
+colors = ["#2E5D87", "#5488B5", "#94BBDD", "#D5E6F5", "#F8DADB", "#ECA3A5", "#DB6569", "#C00300"]
+legend = [Patch(facecolor=color, label=label) for color, label in zip(colors, labels)]
+
+
+def draw_map(ax, year):
+    for feature in boundaries:
+        value = counts.loc[feature["properties"]["name"], year]
+        color = colors[np.searchsorted(upper, value, side="left")]
+        geometry = feature["geometry"]
+        polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
+        for polygon in polygons:
+            rings = [PlotPath(ring, closed=True) for ring in polygon]
+            ax.add_patch(PathPatch(PlotPath.make_compound_path(*rings),
+                                   facecolor=color, edgecolor="white", linewidth=0.65))
+    ax.autoscale_view()
+    ax.margins(0.025)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    # The British National Grid uses metres. Bar segments are 5 km each.
+    xmin, xmax = ax.get_xlim()
+    ymin, ymax = ax.get_ylim()
+    x = xmin + 0.04 * (xmax - xmin)
+    y = ymin + 0.045 * (ymax - ymin)
+    ax.plot([x, x + 10000], [y, y], color="#263543", lw=2)
+    for distance, label in [(0, "0"), (5000, "5"), (10000, "10 km")]:
+        ax.plot([x + distance] * 2, [y, y + 570], color="#263543", lw=1)
+        ax.text(x + distance, y + 800, label, ha="center", fontsize=8)
+    ax.annotate("", xy=(0.94, 0.94), xytext=(0.94, 0.80), xycoords="axes fraction",
+                arrowprops=dict(arrowstyle="-|>", color="#263543", mutation_scale=15))
+    ax.text(0.94, 0.95, "N", ha="center", transform=ax.transAxes, fontweight="bold")
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+    year_label = "2026 (to Sep)" if year == 2026 else str(year)
+    ax.set_title(f"{year_label}   |   {counts[year].sum():,} listings", loc="left", fontsize=14)
+
+title = "Estimated active Airbnb listings by London borough"
+note = "Estimated from September 2026 listings with reviews. First and last review years are included."
+fig, axes = plt.subplots(5, 3, figsize=(15, 20))
+fig.subplots_adjust(left=0.03, right=0.98, bottom=0.085, top=0.945,
+                    hspace=0.20, wspace=0.10)
+for ax, year in zip(axes.flat, years):
+    draw_map(ax, year)
+fig.suptitle(title + ", 2012–2026", fontsize=23, y=0.985)
+fig.legend(handles=legend, title="Listings per borough", loc="lower center",
+           bbox_to_anchor=(0.5, 0.027), ncol=8, frameon=False)
+fig.text(0.5, 0.014, note, ha="center", fontsize=10)
+fig.savefig(output_dir / "Figure2_count_maps.png", dpi=200)
+plt.show()
+plt.close(fig)
+```
+
+See @fig-borough-distribution for the corresponding visual output.
+
+### Results and Interpretation
+
+Central London consistently has higher reconstructed counts, with expansion into surrounding boroughs after 2022. Absolute counts do not account for borough size; the next section compares land-area density.
+
+## Spatial Density of Airbnb Listings
+
+### Methodology
+
+Absolute listing counts do not account for differences in borough size. To improve spatial comparability, the estimated listing counts from Figure 2 are normalised by borough land area.
+
+Land area is calculated by subtracting non-land area from total borough area and converting hectares into square kilometres. Excluding non-land areas provides a more meaningful geographical denominator for comparing the spatial intensity of Airbnb activity.
+
+Listing density is then calculated as the number of estimated active listings per square kilometre of land within each borough.
+
+Figure 3 presents eight maps at two-year intervals between 2012 and 2026. As in Figure 2, fixed classification thresholds are derived from rounded pooled octiles, ensuring that density values remain visually comparable across the selected years.
+
+This approach distinguishes geographical concentration from absolute market size, although land area does not directly represent the availability of residential housing.
+
+Borough land area is calculated as:
+
+$$
+A_b=\frac{H_b-W_b}{100}
+$$
+
+where $H_b$ and $W_b$ denote total borough area and
+non-land area in hectares, respectively.
+
+Listing density is defined as:
+
+$$
+D_{b,t}=\frac{N_{b,t}}{A_b}
+$$
+
+where $N_{b,t}$ is the estimated number of active
+listings in borough $b$ in year $t$, and $A_b$ is
+the corresponding land area in square kilometres.
+
+```{python}
+#| label: fig-listing-density
+#| fig-cap: "Reconstructed listing density per square kilometre of borough land area."
+output_dir = Q1_OUT
+boundaries = q1_boroughs[["name","hectares","nonld_area","geometry"]].__geo_interface__["features"]
+# Reuse Figure 2 counts; the density panels display every second year.
+years = range(2012, 2027, 2)
+counts = q1_annual_borough_counts.loc[:, list(years)].copy()
+print("London totals:", counts.sum().to_dict())
+
+areas = pd.DataFrame([feature["properties"] for feature in boundaries]).set_index("name")
+land_km2 = (areas["hectares"] - areas["nonld_area"]) / 100
+if land_km2.isna().any() or (land_km2 <= 0).any():
+    raise ValueError("Check borough land areas before calculating densities.")
+density = counts.div(land_km2, axis="index")
+table = land_km2.rename("land_km2").to_frame().join(counts.add_prefix("count_"))
+table.join(density.add_prefix("density_")).to_csv(output_dir / "borough_density.csv")
+
+
+
+# Approximate pooled octiles of density across all boroughs and years.
+print("Pooled octiles:", np.quantile(density.to_numpy(), np.arange(1, 8) / 8))
+# Rounded bounds are fixed across maps: lower-density early years retain detail.
+upper = [0.25, 1, 2, 4.5, 8, 20, 50]
+labels = ["0–0.25", ">0.25–1", ">1–2", ">2–4.5", ">4.5–8", ">8–20", ">20–50", ">50"]
+colors = ["#2E5D87", "#5488B5", "#94BBDD", "#D5E6F5", "#F8DADB", "#ECA3A5", "#DB6569", "#C00300"]
+legend = [Patch(facecolor=c, label=l) for c, l in zip(colors, labels)]
+def draw_map(ax, year):
+    for feature in boundaries:
+        value = density.loc[feature["properties"]["name"], year]
+        color = colors[np.searchsorted(upper, value, side="left")]
+        geometry = feature["geometry"]
+        polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
+        for polygon in polygons:
+            rings = [PlotPath(ring, closed=True) for ring in polygon]
+            ax.add_patch(PathPatch(PlotPath.make_compound_path(*rings),
+                                   facecolor=color, edgecolor="white", linewidth=0.65))
+    ax.autoscale_view()
+    ax.margins(0.025)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    # The British National Grid uses metres. Bar segments are 5 km each.
+    xmin, xmax = ax.get_xlim()
+    ymin, ymax = ax.get_ylim()
+    x = xmin + 0.04 * (xmax - xmin)
+    y = ymin + 0.045 * (ymax - ymin)
+    ax.plot([x, x + 10000], [y, y], color="#263543", lw=2)
+    for distance, label in [(0, "0"), (5000, "5"), (10000, "10 km")]:
+        ax.plot([x + distance] * 2, [y, y + 570], color="#263543", lw=1)
+        ax.text(x + distance, y + 800, label, ha="center", fontsize=8)
+    ax.annotate("", xy=(0.94, 0.94), xytext=(0.94, 0.80), xycoords="axes fraction",
+                arrowprops=dict(arrowstyle="-|>", color="#263543", mutation_scale=15))
+    ax.text(0.94, 0.95, "N", ha="center", transform=ax.transAxes, fontweight="bold")
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+    year_label = "2026 (to Sep)" if year == 2026 else str(year)
+    ax.set_title(f"{year_label}   |   {counts[year].sum():,} listings", loc="left", fontsize=14)
+
+title = "London Airbnb listing density"
+note = "Estimated from September 2026 listings with reviews. First and last review years are included."
+fig, axes = plt.subplots(3, 3, figsize=(14, 13))
+fig.subplots_adjust(left=0.035, right=0.975, bottom=0.08, top=0.92,
+                    hspace=0.23, wspace=0.12)
+for ax, year in zip(axes.flat, years):
+    draw_map(ax, year)
+axes.flat[-1].set_axis_off()
+axes.flat[-1].legend(handles=legend, title="Listings per km² of land", frameon=False,
+                     loc="center", fontsize=13, title_fontsize=15, labelspacing=0.8)
+fig.suptitle(title + ", 2012–2026", fontsize=25)
+fig.text(0.035, 0.035, note, fontsize=10)
+fig.savefig(output_dir / "Figure3_density_maps.png", dpi=200)
+plt.show()
+plt.close(fig)
+```
+
+See @fig-listing-density for the corresponding visual output.
+
+### Results and Interpretation
+
+The centre–periphery pattern persists after land-area normalisation. Several central boroughs exceeded 50 listings per km² by 2018, with higher-density areas expanding subsequently. Density measures geographical intensity, not housing pressure.
+
+## Changes in Accommodation Composition
+
+### Methodology
+
+To examine the structural characteristics of London's Airbnb market, listings are grouped into five three-year cohorts according to their first recorded review dates between 2012 and 2026.
+
+Within each cohort, listings are classified into four accommodation categories: entire home/apartment, private room, shared room and hotel room. The proportion of each room type is calculated relative to the total number of listings with recorded room types in the corresponding cohort.
+
+Grouping listings into three-year periods reduces the emphasis on short-term annual fluctuations and facilitates comparison of broader differences in market composition.
+
+However, these cohorts represent listings grouped by their first recorded review dates, rather than the stock of active listings during each period. Room types are taken from the September 2026 snapshot and may not reflect the original accommodation type when a listing first entered the market.
+
+The proportion of room type $r$ within cohort $c$ is calculated as:
+
+$$
+P_{c,r}=\frac{N_{c,r}}{\sum_{k\in R}N_{c,k}}\times100\%
+$$
+
+where $N_{c,r}$ denotes the number of listings of room type
+$r$ within cohort $c$, and $R$ represents the set of room types.
+
+```{python}
+#| label: q1-cell-11
+# Extract year
+q1_listings["year"] = q1_listings["first_review"].dt.year
+
+# Define time periods
+bins = [2011, 2014, 2017, 2020, 2023, 2026]
+
+labels = [
+    "2012-2014",
+    "2015-2017",
+    "2018-2020",
+    "2021-2023",
+    "2024-2026"
+]
+
+# Group listings into periods
+q1_listings["period"] = pd.cut(
+    q1_listings["year"],
+    bins=bins,
+    labels=labels
+)
+
+# Count listings in each period
+print(q1_listings["period"].value_counts().sort_index())
+
+
+room_counts = pd.crosstab(
+    q1_listings["period"],
+    q1_listings["room_type"]
+)
+
+room_percent = room_counts.div(
+    room_counts.sum(axis=1),
+    axis=0
+) * 100
+
+print(room_percent.round(2))
+
+room_counts.to_csv(Q1_OUT / "room_counts.csv")
+```
+
+```{python}
+#| label: fig-room-composition
+#| fig-cap: "Current accommodation composition by first-review cohort."
+room_types = [
+    "Entire home/apt",
+    "Private room",
+    "Hotel room",
+    "Shared room"
+]
+
+colors = ["#93B9DA", "#E99DA3", "#E76F51", "#2A9D8F"]
+
+fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+
+for ax, period in zip(axes.flat, labels):
+
+    counts = room_counts.reindex(
+        index=[period],
+        columns=room_types,
+        fill_value=0
+    ).iloc[0]
+
+    if counts.sum() > 0:
+        ax.pie(
+            counts,
+            colors=colors,
+            autopct=lambda p: f"{p:.1f}%" if p >= 3 else "",
+            startangle=90
+        )
+    else:
+        ax.text(
+            0.5, 0.5, "No data",
+            ha="center",
+            va="center"
+        )
+
+    ax.set_title(f"{period} (n={counts.sum()})")
+
+# Hide unused sixth subplot
+axes.flat[-1].axis("off")
+
+fig.legend(
+    room_types,
+    loc="lower center",
+    ncol=4
+)
+
+fig.suptitle(
+    "Airbnb Room Types by First Review Period (2012-2026)",
+    fontsize=16
+)
+
+plt.tight_layout(rect=[0, 0.07, 1, 0.94])
+
+plt.savefig(
+    Q1_OUT / "Figure4_room_types.png",
+    dpi=150,
+    bbox_inches="tight"
+)
+
+plt.show()
+
+plt.close(fig)
+```
+
+See @fig-room-composition for the corresponding visual output.
+
+### Results and Interpretation
+
+Entire-home shares rise from 55.76% in the 2012–2014 first-review cohort to 73.92% in 2024–2026 (+18.16 percentage points), while private-room shares fall from 44.05% to 25.74%. The largest consecutive increase in entire-home share is 10.33 points between 2018–2020 and 2021–2023. These are current room types by first-review cohort, not historical market shares or evidence of housing withdrawal.
+
+## Host Portfolio Concentration
+
+### Spatial Patterns of Multi-listing Activity
+
+#### Methodology
+
+To examine the spatial distribution of multi-listing activity, host portfolios are reconstructed annually using the review-span approach established in Figure 1.
+
+Unlike Figures 2 and 3, listings are assigned to boroughs through a point-in-polygon spatial join using their geographical coordinates. Listing coordinates and borough boundaries are transformed to the British National Grid (EPSG:27700) before spatial assignment.
+
+For each year, the number of distinct inferred active listings is calculated for each host across London. A host is classified as a multi-listing host if their inferred active portfolio contains at least two listings in that year.
+
+The borough-level multi-listing share is calculated as the proportion of inferred active listings managed by multi-listing hosts. This listing-weighted measure captures the presence of multi-listing activity within the local market rather than the proportion of hosts managing multiple listings.
+
+Borough-year observations containing fewer than 20 inferred active listings are excluded from the mapped comparison to reduce the influence of small denominators. Common classification thresholds are derived from pooled quantiles across eligible observations to facilitate temporal comparison.
+
+Multi-listing status is used here as a descriptive indicator of market structure rather than a formal definition of professional landlords, which is developed separately in Q2.
+
+The number of inferred active listings managed by host $h$
+in year $t$ is defined as:
+
+$$
+n_{h,t}=\sum_{i\in L_t}\mathbf{1}(h_i=h)
+$$
+
+Multi-listing status is defined as:
+
+$$
+M_{h,t}=\mathbf{1}(n_{h,t}\geq 2)
+$$
+
+The borough-level multi-listing share is calculated as:
+
+$$
+S_{b,t}=
+\frac{\sum_{i\in L_{b,t}}M_{h_i,t}}
+{|L_{b,t}|}\times100\%
+$$
+
+where $L_t$ represents all inferred active listings across
+London, and $L_{b,t}$ represents those located in borough
+$b$ in year $t$.
+
+```{python}
+#| label: q1-cell-14
+
+YEARS = list(range(2012, 2027))
+MIN_SAMPLE = 20
+COLORS = ["#2E5D87", "#5488B5", "#94BBDD", "#D5E6F5",
+          "#F8DADB", "#ECA3A5", "#DB6569", "#C00300"]
+GREY = "#D9D9D9"
+DARK = "#243247"
+```
+
+```{python}
+#| label: q1-cell-15
+listings = q1_listings.copy()
+q1_boroughs = london_boundaries.copy()
+
+required = ["id", "host_id", "latitude", "longitude", "first_review", "last_review"]
+missing = sorted(set(required) - set(listings.columns))
+if missing:
+    raise ValueError(f"Missing required columns: {missing}")
+if q1_boroughs.crs is None:
+    raise ValueError("Borough boundaries must have a defined coordinate reference system.")
+
+listings["start_year"] = listings["first_review"].dt.year
+listings["end_year"] = listings["last_review"].dt.year
+
+valid = (listings.dropna(subset=["id", "host_id", "latitude", "longitude"])
+         .drop_duplicates(subset="id").copy())
+valid = valid[valid["latitude"].between(-90, 90) & valid["longitude"].between(-180, 180)].copy()
+
+points = gpd.GeoDataFrame(
+    valid, geometry=gpd.points_from_xy(valid["longitude"], valid["latitude"]),
+    crs="EPSG:4326"
+).to_crs("EPSG:27700")
+
+boundaries = q1_boroughs.to_crs("EPSG:27700").reset_index(drop=True).copy()
+boundaries["borough_id"] = boundaries.index
+
+joined = gpd.sjoin(points, boundaries[["borough_id", "geometry"]], how="inner", predicate="within")
+joined = joined.drop_duplicates(subset="id").copy()
+
+print(f"Input listing records: {len(listings):,}")
+print(f"Unique listings with valid coordinates and host IDs: {len(valid):,}")
+print(f"Listings assigned to boroughs: {len(joined):,}")
+print(f"Borough polygons: {len(boundaries)}")
+```
+
+```{python}
+#| label: q1-cell-16
+maps = []
+yearly_results = []
+
+for year in YEARS:
+    active = joined.loc[
+        (joined["start_year"] <= year) & (joined["end_year"] >= year)
+    ].copy()
+
+    host_counts = active.groupby("host_id")["id"].nunique()
+    active["multi_listing"] = active["host_id"].map(host_counts).ge(2)
+
+    summary = active.groupby("borough_id").agg(
+        total=("id", "nunique"),
+        multi=("multi_listing", "sum")
+    )
+    summary["share"] = 100 * summary["multi"] / summary["total"]
+
+    mapped = boundaries.copy()
+    mapped["total"] = mapped["borough_id"].map(summary["total"]).fillna(0).astype(int)
+    mapped["multi"] = mapped["borough_id"].map(summary["multi"]).fillna(0).astype(int)
+    mapped["share"] = mapped["borough_id"].map(summary["share"])
+    mapped.loc[mapped["total"] < MIN_SAMPLE, "share"] = np.nan
+
+    maps.append(mapped)
+    yearly_results.append({
+        "year": year,
+        "inferred_active_listings": len(active),
+        "boroughs_with_at_least_20_listings": int((mapped["total"] >= MIN_SAMPLE).sum()),
+        "inferred_multi_listing_share_london_pct": (
+            100 * active["multi_listing"].mean() if len(active) else np.nan
+        )
+    })
+
+yearly_df = pd.DataFrame(yearly_results)
+display(yearly_df)
+yearly_df.to_csv(Q1_OUT / "figure5_yearly_summary.csv", index=False)
+```
+
+```{python}
+#| label: q1-cell-17
+all_values = np.concatenate([m["share"].dropna().to_numpy() for m in maps])
+if all_values.size == 0:
+    raise ValueError("No borough-year observations meet the minimum sample requirement.")
+
+raw_bounds = np.quantile(all_values, np.linspace(0, 1, 9))
+inner_bounds = np.unique(raw_bounds[1:-1])
+inner_bounds = inner_bounds[(inner_bounds > 0) & (inner_bounds < 100)]
+bounds = np.r_[0, inner_bounds, 100]
+n_classes = len(bounds) - 1
+colors = [COLORS[i] for i in np.linspace(0, 7, n_classes).round().astype(int)]
+cmap = ListedColormap(colors)
+norm = BoundaryNorm(bounds, cmap.N)
+
+print("Common class boundaries (percent):")
+for i in range(n_classes):
+    print(f"{i+1}: {bounds[i]:.2f}–{bounds[i+1]:.2f}")
+
+# All years use the same boundaries. The outer limits are fixed at 0 and 100 percent.
+```
+
+```{python}
+#| label: fig-multi-listing
+#| fig-cap: "Spatial distribution of multi-listing activity."
+xmin, ymin, xmax, ymax = boundaries.total_bounds
+dx, dy = xmax - xmin, ymax - ymin
+xmin -= dx * 0.07
+xmax += dx * 0.07
+ymin -= dy * 0.07
+ymax += dy * 0.07
+map_width, map_height = xmax - xmin, ymax - ymin
+
+def add_north_arrow(ax, large=False):
+    x = 0.90
+    ax.annotate(
+        "", xy=(x, 0.89), xytext=(x, 0.78), xycoords="axes fraction",
+        arrowprops=dict(arrowstyle="-|>", color=DARK,
+                        lw=1.7 if large else 1.0,
+                        mutation_scale=17 if large else 10),
+        annotation_clip=False, zorder=30
+    )
+    ax.text(x, 0.92, "N", transform=ax.transAxes, ha="center", va="bottom",
+            fontsize=13 if large else 8, fontweight="bold", color=DARK,
+            clip_on=False, zorder=31)
+
+def add_scale_bar(ax, large=False):
+    # EPSG:27700 is measured in metres; each segment represents 5 km.
+    x0 = xmin + map_width * 0.09
+    y0 = ymin + map_height * 0.12
+    bar_height = map_height * 0.012
+    for i, colour in enumerate([DARK, "white"]):
+        ax.add_patch(Rectangle((x0 + i * 5000, y0), 5000, bar_height,
+                               facecolor=colour, edgecolor=DARK,
+                               linewidth=0.65, zorder=20))
+    for distance, label in [(0, "0"), (5000, "5"), (10000, "10 km")]:
+        ax.text(x0 + distance, y0 - map_height * 0.018, label,
+                ha="center", va="top", fontsize=9 if large else 5.5,
+                color=DARK, zorder=21)
+
+def draw_map(ax, data, large=False):
+    data.plot(column="share", cmap=cmap, norm=norm, edgecolor="white",
+              linewidth=0.75 if large else 0.35,
+              missing_kwds={"color": GREY, "edgecolor": "white"}, ax=ax)
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    add_north_arrow(ax, large)
+    add_scale_bar(ax, large)
+
+fig = plt.figure(figsize=(16, 16), facecolor="white")
+fig.text(0.5, 0.965, "London Airbnb: Multi-listing Share, 2012–2026",
+         ha="center", fontsize=22, fontweight="bold", color=DARK)
+fig.text(0.5, 0.939, "Review-span-inferred activity by London borough",
+         ha="center", fontsize=12, color="#666666")
+fig.add_artist(Line2D([0.055, 0.945], [0.917, 0.917],
+                      transform=fig.transFigure, color="#5488B5", linewidth=1))
+
+gs = GridSpec(4, 5, figure=fig, left=0.055, right=0.945,
+              top=0.895, bottom=0.235, wspace=0.12, hspace=0.35)
+small_positions = [
+    (0, 0), (0, 1), (0, 2), (0, 3), (0, 4),
+    (1, 0), (1, 1), (1, 2), (1, 3), (1, 4),
+    (2, 0), (2, 1), (3, 0), (3, 1)
+]
+for i, (row, col) in enumerate(small_positions):
+    ax = fig.add_subplot(gs[row, col])
+    draw_map(ax, maps[i])
+    ax.text(0.5, -0.10, str(YEARS[i]), transform=ax.transAxes,
+            ha="center", va="top", fontsize=11, fontweight="bold",
+            color=DARK, clip_on=False)
+
+ax_big = fig.add_subplot(gs[2:4, 2:5])
+draw_map(ax_big, maps[-1], large=True)
+ax_big.text(0.5, -0.065, "2026", transform=ax_big.transAxes,
+            ha="center", va="top", fontsize=23, fontweight="bold",
+            color="#2E5D87", clip_on=False)
+
+legend_ax = fig.add_axes([0.22, 0.115, 0.73, 0.055])
+legend_ax.set_xlim(0, n_classes)
+legend_ax.set_ylim(-0.35, 1)
+legend_ax.axis("off")
+fig.text(0.055, 0.14, "Multi-listing\nshare (%)", fontsize=12,
+         fontweight="bold", ha="left", va="center", color=DARK)
+for i, colour in enumerate(colors):
+    legend_ax.add_patch(Rectangle((i + 0.02, 0.28), 0.96, 0.62,
+                                  facecolor=colour, edgecolor="white", linewidth=1))
+    legend_ax.text(i + 0.5, 0.08, f"{bounds[i]:.0f}–{bounds[i+1]:.0f}",
+                   ha="center", va="top", fontsize=9, color="#333333")
+
+fig.legend(handles=[Patch(facecolor=GREY, edgecolor="#AAAAAA",
+                          label="Grey: fewer than 20 inferred listings or no data")],
+           loc="lower center", bbox_to_anchor=(0.5, 0.072),
+           frameon=False, fontsize=10)
+fig.add_artist(Line2D([0.055, 0.945], [0.051, 0.051],
+                      transform=fig.transFigure, color="#5488B5", linewidth=0.8))
+fig.text(0.055, 0.030,
+         "Source: Inside Airbnb, 2026 snapshot. Historical activity inferred from first and last review dates; not verified annual listing stocks.",
+         ha="left", fontsize=9, color="#666666")
+
+fig.savefig(Q1_OUT / "Figure5_multi_listing_map.png", dpi=300, bbox_inches="tight", pad_inches=0.15, facecolor="white")
+
+plt.show()
+plt.close(fig)
+```
+
+See @fig-multi-listing for the corresponding visual output.
+
+#### Results and Interpretation
+
+The London-wide multi-listing share increases from 23.82% in 2012 to 62.19% in the partial 2026 observation period, a difference of approximately 38.37 percentage points.
+
+Following fluctuations during the early years, the reconstructed share increases consistently from 2015 onwards and exceeds 50% for the first time in 2024. This suggests that multi-listing hosts account for an increasingly substantial proportion of inferred Airbnb activity within the reconstructed sample.
+
+The number of boroughs meeting the minimum sample requirement also increases from eight in 2012 to all 33 by 2018. Consequently, early spatial comparisons are based on more limited geographical coverage.
+
+These findings provide preliminary evidence of increasing multi-listing activity. However, the reconstructed portfolios rely on current host identifiers and historical review intervals. Changes in host accounts, listing ownership and market exits cannot be independently identified.
+
+Furthermore, managing multiple listings does not necessarily indicate professional operation. Portfolio size alone cannot capture operational intensity, which motivates the multidimensional classification developed in Q2.
+
+### Market Concentration by Host Portfolio
+
+#### Methodology
+
+To examine the distribution of listings across host portfolios, the analysis uses the full September 2026 snapshot, including listings without recorded reviews.
+
+Distinct listing IDs are aggregated by host ID to calculate the number of listings managed by each host account. Hosts are subsequently classified into four portfolio-size categories: one listing, two to four listings, five to nine listings, and ten or more listings.
+
+For each category, two measures are calculated: the proportion of all host accounts and the proportion of all listings managed by those accounts.
+
+Comparing these measures reveals whether listings are disproportionately concentrated among hosts with larger portfolios.
+
+The portfolio categories provide a descriptive representation of market structure rather than empirically validated thresholds for professionalisation. Host IDs represent platform accounts and do not necessarily correspond to individual property owners.
+
+Let $G_k$ denote the set of hosts belonging to portfolio-size
+category $k$, and let $H$ denote the set of all host accounts.
+
+The host share of category $k$ is calculated as:
+
+$$
+H_k=\frac{|G_k|}{|H|}\times100\%
+$$
+
+The listing share of category $k$ is calculated as:
+
+$$
+P_k=\frac{\sum_{h\in G_k}n_h}
+{\sum_{h\in H}n_h}\times100\%
+$$
+
+where $n_h$ denotes the number of distinct listings managed
+by host $h$.
+
+Comparing $H_k$ and $P_k$ reveals whether a portfolio-size
+category accounts for a disproportionately large share of
+the London Airbnb listing stock relative to its share of
+host accounts.
+
+```{python}
+#| label: fig-host-concentration
+#| fig-cap: "Host portfolio concentration in the September 2026 snapshot."
+OUTPUT = Q1_OUT / "Figure6_host_portfolio.png"
+# Count distinct listings per host in the September 2026 London snapshot.
+portfolio = q1_listings[['id','host_id']].copy()
+portfolio = portfolio.dropna(subset=['id', 'host_id']).drop_duplicates(subset='id')
+q1_portfolio_hosts = portfolio.groupby('host_id')['id'].nunique().rename('n_listings').reset_index()
+labels = ['1 listing', '2–4 listings', '5–9 listings', '10+ listings']
+colors = ['#315F88', '#8DB6D9', '#E9A1A6', '#CB0000']
+q1_portfolio_hosts['group'] = pd.cut(q1_portfolio_hosts['n_listings'], bins=[0, 1, 4, 9, np.inf], labels=labels)
+summary = (q1_portfolio_hosts.groupby('group', observed=False)
+           .agg(hosts=('host_id', 'size'), listings=('n_listings', 'sum'))
+           .reindex(labels))
+summary['host_pct'] = summary['hosts'] / summary['hosts'].sum() * 100
+summary['listing_pct'] = summary['listings'] / summary['listings'].sum() * 100
+print(summary.round(2).to_string())
+
+fig, ax = plt.subplots(figsize=(14, 5.8))
+fig.patch.set_facecolor('white')
+bar_height = 0.48
+for y, col in [(1, 'host_pct'), (0, 'listing_pct')]:
+    left = 0.0
+    for idx, (label, color) in enumerate(zip(labels, colors)):
+        val = float(summary.loc[label, col])
+        center = left + val / 2
+        ax.barh(y, val, left=left, height=bar_height, color=color,
+                edgecolor='white', linewidth=2, zorder=3)
+        # Small top-row segments are labeled outside the bar with leaders.
+        if y == 1 and val < 5:
+            # Place the two tiny percentages at DIFFERENT HEIGHTS.
+            # This prevents their text boxes and leader lines from overlapping.
+            text_x, text_y = ((89.5, 1.79) if idx == 2 else (103.5, 1.49))
+            ax.annotate(f'{val:.1f}%', xy=(center, y + bar_height / 2),
+                        xytext=(text_x, text_y), ha='center', va='bottom',
+                        fontsize=12, fontweight='bold', color='#24354C',
+                        arrowprops=dict(arrowstyle='-', color='#64748B', lw=1.2,
+                                        connectionstyle='angle,angleA=0,angleB=90,rad=0'),
+                        annotation_clip=False, zorder=5)
+        else:
+            ax.text(center, y, f'{val:.1f}%', ha='center', va='center',
+                    fontsize=12, fontweight='bold',
+                    color='white' if idx in (0, 3) else '#24354C', zorder=4)
+        left += val
+
+ax.set_yticks([1, 0], ['Share of hosts', 'Share of listings'], fontsize=13)
+ax.set_xlim(0, 106)  # extra room for the 1.7% label on the right
+ax.set_ylim(-0.45, 1.85)
+ax.set_xticks(np.arange(0, 101, 20))
+ax.set_xlabel('Percentage (%)', fontsize=12)
+ax.set_title('London Airbnb: Host Portfolio Concentration (September 2026)',
+             fontsize=17, fontweight='bold', color='#24354C', pad=20)
+ax.grid(axis='x', color='#D9E0E8', alpha=.5, zorder=0)
+ax.spines[['top', 'right', 'left']].set_visible(False)
+ax.tick_params(axis='y', length=0)
+handles = [Patch(facecolor=c, label=l) for c, l in zip(colors, labels)]
+ax.legend(handles=handles, loc='upper center', bbox_to_anchor=(.5, -.15),
+          ncol=4, frameon=False, fontsize=11)
+fig.text(.06, .025,
+         'Source: Inside Airbnb, 17 September 2026. Listings per host_id in the London snapshot; not verified property ownership.',
+         fontsize=9, color='#606B78')
+fig.subplots_adjust(left=.16, right=.97, top=.83, bottom=.24)
+fig.savefig(OUTPUT, dpi=240, bbox_inches='tight', facecolor='white')
+print('Saved:', OUTPUT)
+plt.show()
+
+summary.to_csv(Q1_OUT / "host_portfolio.csv")
+plt.close(fig)
+```
+
+See @fig-host-concentration for the corresponding visual output.
+
+#### Results and Interpretation
+
+Figure 6 reveals a substantial imbalance between the distribution of host accounts and the distribution of listings across portfolio-size categories.
+
+Single-listing hosts account for 79.78% of all host accounts but manage only 44.55% of listings. Conversely, multi-listing hosts represent 20.22% of host accounts and manage 55.45% of the London listing stock.
+
+Concentration is particularly evident among larger portfolios. Hosts managing at least five listings represent approximately 4.37% of host accounts but manage 33.86% of listings. More notably, the 890 hosts managing ten or more listings account for only 1.73% of host accounts while managing 24.55% of listings.
+
+These findings demonstrate that although most Airbnb hosts manage a single listing, a substantial proportion of the market is managed by a relatively small number of larger host accounts.
+
+Nevertheless, portfolio concentration alone cannot establish whether a host operates professionally. A single-listing host may operate intensively, while a multi-listing host may manage properties with limited occupancy. The following section therefore combines portfolio size with estimated occupancy to identify potentially professional hosts.
+
+The multi-listing share reported in Figure 6 differs from the 2026 estimate in Figure 5 because the two analyses use different listing samples and portfolio definitions. Figure 5 is restricted to inferred active listings within the review-span reconstruction, whereas Figure 6 uses the full September 2026 snapshot. The resulting percentages are therefore not directly comparable.
+
+# Identifying Potential Professional Hosts
+
+A hybrid classification uses observed portfolio size and mean estimated occupancy to identify potentially professional host accounts. Threshold-based normalisation, constrained weight selection and sensitivity analysis make the assumptions explicit.
+
+```{python}
+#| label: q2-reset-plot-settings
+plt.close("all")
+plt.rcParams.update(_initial_plot_settings)
+```
+
+## Host-level Data Preparation
+
+The analysis uses the full September 2026 London listing snapshot to capture the observed market structure, including listings without recorded reviews. Unlike the historical reconstruction in Q1, eligibility is not restricted by first or last review dates.
+
+Listing identifiers, host identifiers, estimated occupancy, room types and geographical attributes are retained for host-level classification and subsequent spatial analysis.
+
+Records with missing listing or host identifiers are excluded, and duplicate records are removed to prevent double counting. Listing ID uniqueness is subsequently verified.
+
+Estimated occupancy over the preceding 365 days is converted to a numerical variable. Values outside the plausible range of 0–365 occupied nights are treated as missing rather than removed from the dataset. Valid zero values are retained because they represent estimated zero occupancy rather than missing information.
+
+This preserves information on host portfolio size even when occupancy information is unavailable. The cleaned listing-level dataset is subsequently aggregated by host ID to construct the professionalisation indicators.
+
+```{python}
+#| label: q2-cell-02
+
+# Blue–red palette sampled from the supplied reference
+BLUE, MID_BLUE, LIGHT_BLUE, PALE_BLUE = '#2F5E87', '#5588B5', '#94BBDD', '#D5E5F4'
+PALE_RED, LIGHT_RED, MID_RED, RED = '#F8DADA', '#ECA3A4', '#DA666A', '#C00501'
+GREY = '#B7BEC7'
+Q2_DARK = '#333333'
+BLUE_CMAP = LinearSegmentedColormap.from_list('reference_blue', [PALE_BLUE, LIGHT_BLUE, MID_BLUE, BLUE])
+RED_CMAP = LinearSegmentedColormap.from_list('reference_red', [PALE_RED, LIGHT_RED, MID_RED, RED])
+plt.rcParams.update({'font.family':'DejaVu Sans','font.size':11,
+    'axes.titlesize':14,'axes.titleweight':'bold','axes.labelsize':11,
+    'axes.spines.top':False,'axes.spines.right':False,
+    'figure.dpi':120,'savefig.dpi':300,'figure.facecolor':'white',
+    'axes.facecolor':'white','legend.frameon':False})
+
+def finish_q2(fig, filename):
+    """Save a Q2 chart without depending on a shared output variable."""
+    save_figure(fig, Q2_OUT, filename, facecolor="white")
+
+q2 = listings_raw[Q2_COLUMNS].copy()
+print('Original shape:', q2.shape)
+display(q2.isna().sum().to_frame('Missing'))
+print('Duplicate IDs:', q2.id.duplicated().sum())
+q2 = q2.dropna(subset=['id','host_id']).drop_duplicates().copy()
+assert not q2.id.duplicated().any(), 'Check conflicting listing IDs'
+q2['estimated_occupancy_l365d'] = pd.to_numeric(q2['estimated_occupancy_l365d'], errors='coerce')
+invalid = q2.estimated_occupancy_l365d.notna() & ~q2.estimated_occupancy_l365d.between(0,365)
+print('Invalid occupancy values:', int(invalid.sum()))
+q2.loc[invalid,'estimated_occupancy_l365d'] = np.nan
+print('Listings:', q2.id.nunique(), '| Hosts:', q2.host_id.nunique())
+```
+
+### Data Quality and Sample Coverage
+
+The initial dataset contains 91,954 listings across seven selected variables. No missing values, duplicate listing identifiers or occupancy estimates outside the valid range of 0–365 nights are identified.
+
+The cleaning process therefore retains all 91,954 listings associated with 51,348 unique host accounts. These accounts constitute the observed host population for the subsequent classification analysis.
+
+Although the selected variables are complete, data completeness does not guarantee measurement accuracy. In particular, estimated occupancy remains a model-derived measure rather than directly observed booking activity.
+
+## Conceptual Framework and Indicator Selection
+
+**Scale.** Cosh (2020, p. 17) associates more than two active listings with likely commercial operation. We adapt this to three observed listings, not verified simultaneous activity.
+
+**Intensity.** Mean estimated occupied nights per listing over 365 days measures activity relative to portfolio size. Cosh (2020, pp. 7, 12, 19, 22–23) provides the 90-night policy benchmark (see also Greater London Authority, n.d.) and historical references of 62, 145 and 190 nights. Rolling estimated occupancy is not verified calendar-year activity or a compliance test.
+
+**Property structure.** Shabrina, Arcaute and Batty (2022, p. 205) combine entire-property accommodation, availability above 180 days and multi-listing status; their availability threshold assumes 50% occupancy. Room type is retained descriptively rather than used to classify professional status.
+
+Let $\mathcal{L}_h$ denote the set of distinct listings
+managed by host account $h$.
+
+Portfolio scale is defined as:
+
+$$
+S_h=|\mathcal{L}_h|
+$$
+
+Operating intensity is defined as:
+
+$$
+I_h=\frac{1}{m_h}\sum_{i\in\mathcal{V}_h}o_i
+$$
+
+where $o_i$ denotes the estimated occupied nights of
+listing $i$ over the preceding 365 days,
+$\mathcal{V}_h$ is the set of listings with valid
+occupancy estimates, and $m_h=|\mathcal{V}_h|$.
+
+Valid zero-occupancy estimates are included in the
+calculation. If no valid occupancy estimates are
+available, operating intensity remains missing.
+
+Occupancy data coverage is calculated as:
+
+$$
+C_h=\frac{m_h}{S_h}
+$$
+
+Property structure is calculated as:
+
+$$
+P_h=
+\frac{\sum_{i\in\mathcal{R}_h}
+\mathbf{1}(r_i=\text{Entire home/apt})}
+{|\mathcal{R}_h|}\times100\%
+$$
+
+where $\mathcal{R}_h$ denotes the set of listings
+with valid room-type observations.
+
+Only $S_h$ and $I_h$ are used in the professionalisation
+model. Occupancy coverage and property structure are
+retained as supplementary descriptive indicators.
+
+```{python}
+#| label: q2-cell-04
+hosts = q2.groupby('host_id').agg(
+    Scale=('id', 'nunique'),
+    Intensity=('estimated_occupancy_l365d', 'mean'),
+    Valid_Occupancy=('estimated_occupancy_l365d', 'count')
+)
+hosts['Intensity_Coverage'] = hosts.Valid_Occupancy / hosts.Scale
+q2['entire_home'] = q2.room_type.eq('Entire home/apt').astype(float)
+q2.loc[~q2.room_type.isin(['Entire home/apt', 'Private room', 'Shared room', 'Hotel room']), 'entire_home'] = np.nan
+hosts['Property_Structure'] = q2.groupby('host_id').entire_home.mean() * 100
+indicators = ['Scale', 'Intensity']
+print(hosts.isna().sum())
+hosts.head()
+```
+
+Mean occupancy is preferred to total occupancy because the latter is jointly influenced by portfolio size and operating intensity. Including both portfolio size and total occupancy in the composite model could therefore introduce double counting of scale. Mean occupancy provides a more distinct measure of operational intensity, although it may conceal differences in activity across listings within the same portfolio.
+
+```{python}
+#| label: q2-cell-05
+# Pre-specified model parameters
+scale_threshold = 3
+intensity_threshold = 90
+hpi_threshold = 60
+intensity_thresholds = [60, 90, 120, 145, 190]
+hpi_thresholds = [50, 55, 60, 65, 70, 75, 80]
+weight_candidates = np.arange(20, 81, 5) / 100
+EPS = 1e-9  # floating-point comparison tolerance for HPI
+model_hosts = hosts.copy()
+```
+
+### Model Parameters
+
+Baseline thresholds are three listings, 90 estimated occupied nights and 60 HPI points. The latter is analyst-selected. Sensitivity tests use intensity thresholds 60, 90, 120, 145 and 190 (60 approximates 62; 120 is intermediate), HPI thresholds 50–80 in steps of five, and scale weights 0.20–0.80 in steps of 0.05, subject to feasibility.
+
+## Exploratory Analysis of Host Characteristics
+
+Before constructing the professionalisation model, exploratory data analysis is conducted to examine the distribution, completeness and association of the two selected indicators.
+
+Descriptive statistics are calculated to assess central tendency, dispersion, skewness and extreme observations. Occupancy coverage is also examined to determine whether missing occupancy estimates may affect host-level classification.
+
+Portfolio size is visualised using grouped frequency counts on a logarithmic vertical axis to accommodate substantial differences in the number of hosts across portfolio-size categories. Operating intensity is examined using a histogram, with the 90-night benchmark indicated as a reference.
+
+Spearman's rank correlation is used to assess the monotonic association between portfolio scale and operating intensity. Unlike Pearson's correlation, it does not require a linear relationship and is less sensitive to the magnitude of extreme observations.
+
+The purpose of this stage is to inform indicator normalisation and assess potential redundancy between the two dimensions before constructing the composite index.
+
+Spearman's rank correlation is defined as the Pearson
+correlation between the ranked values of portfolio scale
+and operating intensity:
+
+$$
+\rho_s=\operatorname{Corr}(R(S),R(I))
+$$
+
+where $R(S)$ and $R(I)$ denote the ranks of portfolio
+scale and operating intensity, respectively.
+
+Tied observations are assigned average ranks.
+
+```{python}
+#| label: q2-cell-07
+display(hosts[indicators + ['Intensity_Coverage']].describe().round(3))
+print('Hosts without valid occupancy:', hosts.Intensity.isna().sum())
+print('Single-listing:', hosts.Scale.eq(1).sum(), '| Two listings:', hosts.Scale.eq(2).sum(), '| Three or more:', hosts.Scale.ge(3).sum())
+display(hosts[indicators].corr(method='spearman').round(3))
+
+fig, ax = plt.subplots(figsize=(8,4.6))
+groups = pd.cut(hosts.Scale, [0,1,2,3,5,10,20,np.inf], labels=['1','2','3','4–5','6–10','11–20','21+'])
+counts = groups.value_counts(sort=False)
+bars = ax.bar(counts.index.astype(str), counts.values, color=BLUE, width=.72)
+ax.set_yscale('log')
+ax.set_ylabel('Host accounts (log scale)')
+ax.set_xlabel('Listings per host')
+ax.set_title('Distribution of host portfolio size')
+ax.bar_label(bars, labels=[f'{v:,}' for v in counts], padding=3, fontsize=9)
+ax.set_ylim(0.8, max(counts)*2.2)
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_scale_distribution.png')
+
+fig, ax = plt.subplots(figsize=(8,4.6))
+ax.hist(hosts.Intensity.dropna(), bins=np.arange(0,371,10), color=MID_BLUE, edgecolor='white', linewidth=.6)
+ax.axvline(intensity_threshold, color=RED, linestyle='--', label='90-night benchmark')
+ax.set(xlabel='Mean estimated occupied nights per listing', ylabel='Host accounts', title='Distribution of estimated operating intensity')
+ax.yaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.legend()
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_intensity_distribution.png')
+```
+
+### Results and Interpretation
+
+#### Portfolio Scale
+
+Portfolio size exhibits a strongly right-skewed distribution. The mean portfolio size is 1.791 listings, compared with a median of one and a maximum of 501 listings.
+
+Single-listing hosts account for 79.78% of all host accounts, while only 4,939 hosts (9.62%) manage three or more listings. Although larger portfolios are relatively uncommon, their presence produces substantial variation in the scale indicator.
+
+#### Operating Intensity
+
+Operating intensity also exhibits a highly asymmetric distribution, with a mean of 38.49 estimated occupied nights, a median of zero and a maximum of 255 nights.
+
+The substantial presence of zero values highlights heterogeneity in estimated rental activity. All host accounts have complete occupancy coverage, allowing the full observed host population to be retained for classification. Nevertheless, estimated occupancy should not be interpreted as verified booking activity.
+
+#### Association Between Indicators
+
+Spearman's rank correlation between portfolio scale and operating intensity is 0.262, indicating a relatively weak positive monotonic association.
+
+This suggests that larger portfolios tend to exhibit higher operating intensity, although the relationship is not sufficiently strong to treat the two indicators as interchangeable. The result supports retaining both dimensions in the professionalisation framework, without establishing their statistical independence or validating their ability to identify professional hosts.
+
+#### Implications for Model Construction
+
+The substantial differences in measurement units, distributional characteristics and extreme values make direct aggregation of the raw indicators inappropriate.
+
+In particular, conventional min–max normalisation would make the scale indicator highly sensitive to the largest observed portfolio. Threshold-based normalisation is therefore introduced in Stage 4 to express both indicators relative to substantively meaningful reference values.
+
+## Threshold-based Normalisation
+
+### Methodology
+
+Portfolio scale and operating intensity are measured in different units and exhibit substantially different distributional characteristics. Normalisation is therefore required before combining the two indicators into a composite index.
+
+Rather than using conventional min–max normalisation, this study adopts threshold-based normalisation. Each indicator is transformed to a common scale of 0–100 relative to its predefined classification benchmark.
+
+This approach reduces the influence of extreme observations and preserves the substantive meaning of the reference thresholds. In particular, the largest observed portfolio does not determine the normalised scores of all other hosts.
+
+For portfolio scale, one listing represents the minimum observed portfolio size and is assigned a score of zero. For operating intensity, zero estimated occupied nights corresponds to a score of zero.
+
+Both indicators are capped at 100 once their respective benchmarks are reached. Missing occupancy estimates remain missing rather than being assigned a zero score.
+
+The normalised indicators are designed specifically for composite classification rather than for ranking the degree of professionalisation across all hosts. Direct classification routes continue to use the original indicators, while the composite route assesses hosts not already identified through either direct route.
+
+Let $T_S$ and $T_I$ denote the reference thresholds
+for portfolio scale and operating intensity, respectively.
+
+The normalised scale score is defined as:
+
+$$
+S_h^*=100\cdot\operatorname{clip}
+\left(\frac{S_h-1}{T_S-1},0,1\right)
+$$
+
+The normalised intensity score is defined as:
+
+$$
+I_h^*=100\cdot\operatorname{clip}
+\left(\frac{I_h}{T_I},0,1\right)
+$$
+
+where the clipping function is defined as:
+
+$$
+\operatorname{clip}(x,0,1)=\min(1,\max(0,x))
+$$
+
+Under the baseline scenario:
+
+$$
+T_S=3,\qquad T_I=90
+$$
+
+Both normalised indicators are bounded within:
+
+$$
+S_h^*,I_h^*\in[0,100]
+$$
+
+A score of 100 indicates that the corresponding
+reference threshold has been reached or exceeded.
+Scores above the reference thresholds are capped
+rather than extrapolated.
+
+Missing intensity observations remain missing
+throughout the normalisation process.
+
+### Eligibility for Composite Assessment
+
+Direct classification is based on the original indicators rather than their normalised scores. Route A identifies hosts managing at least three listings, while Route B identifies hosts with mean estimated occupancy strictly exceeding 90 nights.
+
+Hosts not identified through either direct route remain eligible for composite assessment, provided that valid occupancy information is available.
+
+The distinction between reaching and exceeding the intensity benchmark is retained. An intensity score of 100 does not necessarily imply classification through Route B, since the direct intensity criterion uses a strict inequality.
+
+```{python}
+#| label: q2-cell-09
+def normalise(data, t):
+    """Scale host indicators to 0–100 using the model thresholds."""
+    s = ((data.Scale - 1)/(scale_threshold - 1)*100).clip(0,100)
+    i = (data.Intensity/t*100).clip(0,100)
+    return s, i
+
+model_hosts['Scale_Norm'], model_hosts['Intensity_Norm'] = normalise(model_hosts, intensity_threshold)
+A = model_hosts.Scale.ge(scale_threshold)
+B = model_hosts.Intensity.gt(intensity_threshold) & model_hosts.Intensity.notna()
+remaining = ~(A | B) & model_hosts.Intensity.notna()
+display(model_hosts[['Scale_Norm','Intensity_Norm']].describe().round(3))
+print('A or B:', int((A|B).sum()), '| Eligible for composite assessment:', int(remaining.sum()))
+```
+
+### Results and Interpretation
+
+Following threshold-based normalisation, both indicators are bounded between zero and 100. The mean normalised scale and intensity scores are 14.921 and 27.995, respectively.
+
+Both indicators retain a median of zero, reflecting the substantial presence of single-listing hosts and accounts with zero estimated occupancy. Normalisation harmonises the measurement scales but does not remove the underlying distributional asymmetry.
+
+Under the baseline thresholds, 11,829 host accounts (23.04%) satisfy at least one of the two direct classification criteria. The remaining 39,519 accounts (76.96%) are eligible for composite assessment.
+
+The subsequent weight-selection procedure focuses on identifying additional hosts within this eligible population rather than reclassifying accounts already identified through portfolio scale or operating intensity.
+
+Although threshold-based normalisation reduces sensitivity to extreme observations, it introduces dependence on the selected reference thresholds and removes variation above the score caps. These limitations are addressed through parameter sensitivity analysis and the continued use of original indicators for direct classification.
+
+## Constrained Weight Selection
+
+### Methodology
+
+The relative importance of portfolio scale and operating intensity is not directly established by the available literature. Rather than assigning arbitrary fixed weights, this study adopts a constrained grid search to identify a representative weighting scenario.
+
+The Host Professionalisation Index (HPI) is constructed as a weighted linear combination of the two threshold-normalised indicators, with non-negative weights summing to one.
+
+Candidate scale weights range from 0.20 to 0.80 in increments of 0.05, with the intensity weight determined as the complementary proportion.
+
+However, not all weighting combinations are compatible with the intended purpose of the composite classification route. Mathematical constraints are therefore imposed to ensure that this route captures a genuine combination of portfolio scale and operating intensity rather than reproducing either direct classification criterion.
+
+Among feasible weighting scenarios, classification stability is evaluated using the overlap of additional host accounts identified through the composite route. The selected weighting scenario is representative of the specified parameter grid rather than an empirically validated or accuracy-optimal solution.
+
+The Host Professionalisation Index is defined as:
+
+$$
+HPI_h(w)=wS_h^*+(1-w)I_h^*
+$$
+
+where $w$ denotes the scale weight and $1-w$ denotes
+the intensity weight.
+
+Let $\tau$ denote the composite classification threshold.
+
+For a single-listing host, the maximum possible
+composite score is:
+
+$$
+HPI_{\max}^{(S=1)}=100(1-w)
+$$
+
+To prevent single-listing hosts from passing the composite
+route solely through operating intensity, the following
+constraint is imposed:
+
+$$
+100(1-w)\leq\tau
+$$
+
+For a two-listing host, the maximum possible composite
+score is:
+
+$$
+HPI_{\max}^{(S=2)}
+=50w+100(1-w)
+=100-50w
+$$
+
+To ensure that the composite route can theoretically
+identify additional two-listing hosts:
+
+$$
+100-50w>\tau
+$$
+
+Combining these constraints gives the feasible region:
+
+$$
+1-\frac{\tau}{100}
+\leq w<
+\frac{100-\tau}{50}
+$$
+
+Under the baseline threshold of $\tau=60$:
+
+$$
+0.40\leq w<0.80
+$$
+
+The resulting feasible candidate weights are:
+
+$$
+\mathcal{W}=
+\{0.40,0.45,0.50,0.55,0.60,0.65,0.70,0.75\}
+$$
+
+These constraints ensure that the composite route
+represents a genuine combination of portfolio scale
+and operating intensity under the specified model design.
+
+### Effective Occupancy Threshold
+
+For an eligible two-listing host, the composite
+classification condition can be expressed as:
+
+$$
+50w+(1-w)\frac{100I_h}{T_I}>\tau
+$$
+
+Rearranging gives:
+
+$$
+I_h>T_{\mathrm{eff}}(w)
+$$
+
+where the effective occupancy threshold is:
+
+$$
+T_{\mathrm{eff}}(w)=
+\frac{T_I(\tau-50w)}{100(1-w)}
+$$
+
+This formulation translates the composite score into
+an interpretable occupancy requirement for eligible
+two-listing hosts.
+
+Under the baseline parameters, increasing the scale
+weight raises the effective occupancy threshold,
+making the composite route more restrictive.
+
+### Classification Stability
+
+Let $C_i$ denote the set of additional host accounts
+identified through the composite route under feasible
+weighting scenario $i$.
+
+Agreement between two scenarios is measured using
+Jaccard similarity:
+
+$$
+J(C_i,C_j)=
+\frac{|C_i\cap C_j|}
+{|C_i\cup C_j|}
+$$
+
+Two empty sets are assigned a similarity of one,
+while an empty and a non-empty set have a similarity
+of zero.
+
+For $K>1$ feasible weighting scenarios, the stability
+score of scenario $i$ is calculated as:
+
+$$
+Q_i=
+\frac{1}{K-1}
+\sum_{\substack{j=1\\j\neq i}}^{K}
+J(C_i,C_j)
+$$
+
+The representative weighting scenario is selected by
+maximising the stability score among scenarios that
+identify at least one additional host:
+
+$$
+i^*=
+\underset{i:\,|C_i|>0}{\arg\max}\ Q_i
+$$
+
+Only additional host sets are compared because the
+direct classification routes remain unchanged across
+weighting scenarios.
+
+If multiple scenarios achieve the same maximum
+stability, the weight closest to equal weighting is
+selected. Any remaining tie is resolved by selecting
+the smaller scale weight.
+
+If all feasible scenarios produce empty sets, the
+composite route is reported as identifying no
+additional hosts rather than lowering the threshold.
+
+```{python}
+#| label: q2-cell-11
+#| echo: true
+def feasible(w, h):
+    """Check whether the composite route can represent a genuine combination."""
+    return h + EPS >= 100*(1-w) and h < 100-50*w-EPS
+
+def jaccard(x,y):
+    """Measure set agreement between two composite classification masks."""
+    union = np.count_nonzero(x|y)
+    return np.count_nonzero(x&y)/union if union else 1.0
+
+def search_weights(data, t, h):
+    """Search feasible weights and select a representative by Jaccard stability."""
+    s, i = normalise(data,t)
+    a = data.Scale.ge(scale_threshold).to_numpy()
+    b = data.Intensity.gt(t).to_numpy()
+    valid = data.Intensity.notna().to_numpy()
+    rem = ~(a|b) & valid
+    s,i = s.to_numpy(),i.to_numpy()
+    rows, masks = [],[]
+    for w in weight_candidates:
+        if not feasible(w,h):
+            continue
+        score = w*s+(1-w)*i
+        c = rem & (score > h+EPS)
+        # A true composite route can only add two-listing hosts.
+        assert not np.any(c & (data.Scale.to_numpy()!=2))
+        rows.append({'Scale_Weight':w,'Intensity_Weight':1-w,
+                     'Effective_Nights_Cutoff':t*(h-50*w)/(100*(1-w)),
+                     'Additional_Hosts':int(c.sum()),
+                     'Total_Professional_Hosts':int((a|b|c).sum())})
+        masks.append(c)
+    result = pd.DataFrame(rows)
+    if not rows:
+        return result, pd.DataFrame(), None
+    matrix = np.array([[jaccard(x,y) for y in masks] for x in masks])
+    k = len(masks)
+    result['Stability'] = (matrix.sum(axis=1)-1)/(k-1) if k>1 else np.nan
+    result['Selected'] = False
+    nonempty = result[result.Additional_Hosts.gt(0)]
+    if nonempty.empty:
+        pool = result
+    else:
+        pool = nonempty
+    if pool.Stability.notna().any():
+        tied = pool[np.isclose(pool.Stability,pool.Stability.max(),atol=1e-12,rtol=0)]
+    else:
+        tied = pool
+    result['Tied_Best'] = result.index.isin(tied.index)
+    idx = tied.assign(distance=(tied.Scale_Weight-.5).abs().round(12)).sort_values(['distance','Scale_Weight']).index[0]
+    result.loc[idx,'Selected'] = True
+    names = [f'{w:.0%}' for w in result.Scale_Weight]
+    return result, pd.DataFrame(matrix,index=names,columns=names), float(result.loc[idx,'Scale_Weight'])
+
+weight_results, jaccard_matrix, w_scale = search_weights(model_hosts,intensity_threshold,hpi_threshold)
+assert w_scale is not None, 'No feasible baseline weight; review the HPI cutoff.'
+w_intensity = 1-w_scale
+print(f'Representative weights: Scale {w_scale:.0%} | Intensity {w_intensity:.0%}')
+display(weight_results.round(4))
+if weight_results.Additional_Hosts.max()==0:
+    print('No extra accounts identified in any feasible baseline scenario.')
+```
+
+```{python}
+#| label: q2-cell-12
+fig, ax = plt.subplots(figsize=(8,4.7))
+ax.plot(weight_results.Scale_Weight*100, weight_results.Stability, color=BLUE, marker='o', lw=2)
+ax.axvline(w_scale*100, color=RED, ls='--', label=f'Selected: {w_scale:.0%} scale')
+ax.set(xlabel='Scale weight (%)', ylabel='Mean pairwise Jaccard similarity', title='Classification stability across feasible weights', ylim=(0,1.04))
+ax.set_xticks(weight_results.Scale_Weight*100)
+ax.grid(axis='y',alpha=.2)
+ax.legend()
+finish_q2(fig,'Q2_weight_stability.png')
+
+fig, ax = plt.subplots(figsize=(7,5.8))
+im=ax.imshow(jaccard_matrix.values,cmap=BLUE_CMAP,vmin=0,vmax=1)
+ax.set_xticks(range(len(jaccard_matrix)),jaccard_matrix.columns)
+ax.set_yticks(range(len(jaccard_matrix)),jaccard_matrix.index)
+ax.set(xlabel='Scale weight',ylabel='Scale weight',title='Overlap of additional host sets')
+for r in range(len(jaccard_matrix)):
+    for col in range(len(jaccard_matrix)):
+        value=jaccard_matrix.iloc[r,col]
+        ax.text(col,r,f'{value:.2f}',ha='center',va='center',fontsize=9,color='white' if value>.65 else Q2_DARK)
+fig.colorbar(im,ax=ax,label='Jaccard similarity',shrink=.82)
+finish_q2(fig,'Q2_jaccard_heatmap.png')
+
+fig, ax = plt.subplots(figsize=(8,4.5))
+bars=ax.bar(weight_results.Scale_Weight*100,weight_results.Additional_Hosts,width=3.5,color=[RED if selected else BLUE for selected in weight_results.Selected])
+ax.bar_label(bars,padding=3,fontsize=9)
+ax.set_ylim(0,max(1,weight_results.Additional_Hosts.max()*1.2))
+ax.set_xticks(weight_results.Scale_Weight*100)
+ax.set(xlabel='Scale weight (%)',ylabel='Additional host accounts',title='Composite-route sensitivity to weights')
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_additional_hosts_by_weight.png')
+```
+
+### Results and Interpretation
+
+Eight weights are feasible at HPI 60. The representative scale weight is 0.55 (Jaccard stability 0.7408), compared with 0.60 (0.7400). The selected composite route identifies 357 additional two-listing accounts with occupancy above 65 nights, increasing the total from 11,829 to 12,186. Across feasible weights, additional accounts range from 443 to 131. Agreement within the grid does not establish classification accuracy or uniquely optimal weights.
+
+## Construction of the Host Professionalisation Index
+
+### Methodology
+
+Using the representative weighting combination selected in Stage 5, the Host Professionalisation Index (HPI) is constructed as a weighted linear combination of normalised portfolio scale and operating intensity.
+
+Portfolio scale receives a weight of 0.55, while operating intensity receives a weight of 0.45. The resulting composite index is bounded between zero and 100 for hosts with valid observations.
+
+Although the HPI is calculated for all host accounts with valid indicators, its distribution is examined specifically among hosts not already identified through the direct scale or intensity criteria.
+
+This restriction reflects the intended role of the HPI within the hybrid classification framework: identifying additional hosts whose combined portfolio scale and operating intensity exceed the composite threshold, despite neither original indicator independently satisfying its direct classification criterion.
+
+A baseline HPI threshold of 60 is adopted, with additional classification requiring a score strictly greater than 60.
+
+The HPI should therefore be interpreted as a threshold-based classification score rather than a continuous measure of the actual degree of professionalisation.
+
+Using the representative weights selected in Stage 5,
+the Host Professionalisation Index is defined as:
+
+$$
+HPI_h=0.55S_h^*+0.45I_h^*
+$$
+
+Substituting the threshold-based normalisation functions:
+
+$$
+\begin{aligned}
+HPI_h={}&55\operatorname{clip}
+\left(\frac{S_h-1}{2},0,1\right)\\
+&+45\operatorname{clip}
+\left(\frac{I_h}{90},0,1\right)
+\end{aligned}
+$$
+
+Since both normalised indicators are bounded between
+zero and 100, and their weights sum to one:
+
+$$
+0\leq HPI_h\leq100
+$$
+
+The baseline composite classification threshold is:
+
+$$
+\tau=60
+$$
+
+For hosts eligible for composite assessment, additional
+classification requires:
+
+$$
+HPI_h>\tau
+$$
+
+The composite threshold is applied only to hosts not
+already identified through either direct classification
+route.
+
+```{python}
+#| label: q2-cell-14
+model_hosts['HPI'] = w_scale*model_hosts.Scale_Norm + w_intensity*model_hosts.Intensity_Norm
+eligible_hpi = model_hosts.loc[remaining,'HPI']
+display(eligible_hpi.describe().to_frame('Eligible HPI').round(3))
+fig, ax = plt.subplots(figsize=(8,4.6))
+ax.hist(eligible_hpi.dropna(),bins=np.linspace(0,100,41),color=BLUE,edgecolor='white',linewidth=.6)
+ax.axvline(hpi_threshold,color=RED,ls='--',lw=2,label=f'Composite cutoff: > {hpi_threshold}')
+ax.set(xlabel='Threshold-normalised HPI',ylabel='Host accounts',title='HPI among hosts not identified by A or B')
+ax.set_xlim(0,100)
+ax.yaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.legend()
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_hpi_distribution.png')
+```
+
+### Results and Interpretation
+
+The HPI distribution is examined among the 39,519 host accounts not already identified through either direct classification route.
+
+The distribution is strongly right-skewed, with a mean of 8.661, a median of zero and a third quartile of 14.000. At least 75% of eligible hosts have composite scores no greater than 14, substantially below the baseline classification threshold of 60.
+
+The maximum observed HPI is 72.5 rather than 100. This corresponds to the theoretical upper bound for eligible hosts, since their normalised scale score cannot exceed 50 and their normalised intensity score cannot exceed 100.
+
+Under the selected weights, this upper bound is given by:
+
+$$
+HPI_{\max}=0.55\times50+0.45\times100=72.5
+$$
+
+The composite threshold therefore identifies a relatively small upper-tail subset of the eligible population.
+
+As established in Stage 5, the baseline composite route identifies 357 additional host accounts. These accounts represent approximately 0.90% of the eligible population.
+
+The HPI is consequently used as a supplementary identification mechanism rather than a replacement for the direct classification criteria.
+
+## Hybrid Classification Framework
+
+### Methodology
+
+A three-path hybrid classification framework is applied to identify potentially professional Airbnb host accounts using portfolio scale, operating intensity and their combined characteristics.
+
+The framework consists of two direct identification routes and one supplementary composite route.
+
+**Route A — Scale-based identification**
+
+Hosts managing at least three distinct listings are identified through the portfolio-scale criterion, irrespective of their estimated operating intensity.
+
+**Route B — Intensity-based identification**
+
+Hosts with mean estimated occupancy exceeding 90 nights over the preceding 365 days are identified through the operating-intensity criterion, irrespective of their portfolio size.
+
+**Route C — Composite identification**
+
+Hosts not already identified through either direct route are assessed using the HPI. Additional identification requires a composite score strictly greater than 60.
+
+The final classification is defined by the union of the three identification routes. Hosts satisfying both direct criteria are counted only once, while the composite route is restricted to hosts not identified through either direct criterion.
+
+Hosts with missing occupancy information can still be identified through Route A if their portfolio size meets the scale threshold. Otherwise, they remain unclassified rather than being automatically treated as non-professional.
+
+This framework accommodates different forms of potential professional operation while maintaining transparent and reproducible classification rules.
+
+Let $H$ denote the set of all observed host accounts.
+
+The direct scale-based identification route is defined as:
+
+$$
+A=\{h\in H:S_h\geq T_S\}
+$$
+
+The direct intensity-based identification route is defined as:
+
+$$
+B=\{h\in H:I_h>T_I\}
+$$
+
+The supplementary composite route is defined as:
+
+$$
+C=\{h\in H\setminus(A\cup B):HPI_h>\tau\}
+$$
+
+Under the baseline parameters:
+
+$$
+T_S=3,\qquad T_I=90,\qquad \tau=60
+$$
+
+The composite index is:
+
+$$
+HPI_h=0.55S_h^*+0.45I_h^*
+$$
+
+Under these parameters, the composite route is
+mathematically equivalent to:
+
+$$
+C=\{h\in H:S_h=2,\ 65<I_h\leq90\}
+$$
+
+The final set of potentially professional hosts is:
+
+$$
+\mathcal{P}=A\cup B\cup C
+$$
+
+By construction:
+
+$$
+C\cap(A\cup B)=\varnothing
+$$
+
+Applying the inclusion-exclusion principle gives:
+
+$$
+|\mathcal{P}|
+=|A|+|B|-|A\cap B|+|C|
+$$
+
+The final classification function is defined as:
+
+$$
+Y_h=
+\begin{cases}
+1,&h\in\mathcal{P}\\
+\mathrm{NA},&S_h<T_S,\ I_h\text{ missing}\\
+0,&\text{otherwise}
+\end{cases}
+$$
+
+A value of one indicates potential professional
+operation under the proposed framework. A value of
+zero indicates that the host is not identified by
+the model, while missing classifications represent
+insufficient information.
+
+```{python}
+#| label: q2-cell-16
+#| echo: true
+def classify_hosts(data,t,h,w):
+    """Apply the two direct routes and the additional composite route."""
+    s,i=normalise(data,t)
+    a=data.Scale.ge(scale_threshold)
+    valid=data.Intensity.notna()
+    b=data.Intensity.gt(t) & valid
+    score=w*s+(1-w)*i
+    c=~(a|b)&valid&(score>h+EPS)
+    assert not (c&(a|b)).any()
+    assert not (c&data.Scale.ne(2)).any(), 'Composite route must combine both indicators'
+    p=(a|b|c).astype('boolean').mask(~a & ~valid)
+    return a,b,c,p
+
+A,B,C,professional_flag=classify_hosts(model_hosts,intensity_threshold,hpi_threshold,w_scale)
+model_hosts['Scale_Flag']=A
+model_hosts['Intensity_Flag']=B.astype('boolean').mask(model_hosts.Intensity.isna())
+model_hosts['Composite_Flag']=C
+model_hosts['Professional']=professional_flag
+levels=['Low','Moderate','Elevated','High','Very High','Extremely High']
+model_hosts['Intensity_Level']=pd.cut(model_hosts.Intensity,bins=[0,60,90,120,145,190,365],labels=levels,include_lowest=True,right=True)
+route=pd.Series('Not identified',index=model_hosts.index)
+route.loc[A & ~B]='A only: scale'
+route.loc[B & ~A]='B only: intensity'
+route.loc[A & B]='A ∩ B: both direct'
+route.loc[C]='C: composite (A+B)'
+route.loc[A & model_hosts.Intensity.isna()]='A: intensity unknown'
+route.loc[professional_flag.isna()]='Unclassified'
+model_hosts['Identification_Route']=route
+print('Effective composite cutoff for two-listing hosts:', intensity_threshold*(hpi_threshold-50*w_scale)/(100*(1-w_scale)))
+print('Direct scale (A):',int(A.sum()),'| Direct intensity (B):',int(B.sum()),'| Direct overlap:',int((A&B).sum()),'| Additional composite (C):',int(C.sum()))
+assert int(professional_flag.fillna(False).sum())==int(A.sum()+B.sum()-(A&B).sum()+C.sum())
+display(model_hosts.Intensity_Level.value_counts(sort=False,dropna=False).to_frame('Hosts'))
+```
+
+### Results and Interpretation
+
+Under the baseline classification parameters, 4,939 host accounts satisfy the direct scale criterion and 8,324 satisfy the direct intensity criterion. Of these, 1,434 accounts satisfy both direct criteria.
+
+The composite route identifies a further 357 accounts that would not be captured by either direct criterion alone.
+
+Applying the inclusion-exclusion principle, the total number of potentially professional host accounts is:
+
+$$
+|\mathcal{P}|=4939+8324-1434+357=12186
+$$
+
+The direct intensity route identifies more accounts than the direct scale route, highlighting the importance of operating intensity alongside portfolio size.
+
+The overlap between the direct routes demonstrates that some hosts exhibit both substantial portfolio scale and high operating intensity. However, these characteristics do not necessarily occur together.
+
+The composite route provides supplementary identification without duplicating accounts already identified through the direct routes.
+
+All observed host accounts have valid occupancy information in the current dataset, resulting in no unclassified accounts. The overall number and market share of potentially professional hosts are examined in Stage 8.
+
+### Supplementary Operating Intensity Classification
+
+Operating intensity is additionally divided into six descriptive categories using reference values of 60, 90, 120, 145 and 190 occupied nights.
+
+Approximately 78.10% of host accounts have mean estimated occupancy of no more than 60 nights, while 8,324 accounts exceed the 90-night direct identification threshold.
+
+These categories provide additional information about the distribution of operating intensity. They do not constitute separate professionalisation criteria, and their descriptive labels should not be interpreted as externally validated levels of commercial activity.
+
+## Estimated Scale of Professional Activity
+
+### Methodology
+
+Following the application of the three-path hybrid classification framework, the number and proportion of potentially professional host accounts are calculated under the baseline parameter combination.
+
+Two complementary measures are used to assess the market presence of identified hosts: their share of classified host accounts and their share of listings managed by classified accounts.
+
+The distinction between these measures is important because the distribution of listings across host accounts is highly unequal, as demonstrated in Q1.
+
+The identified population is further disaggregated into mutually exclusive classification categories to examine the individual contributions of portfolio scale, operating intensity and composite identification.
+
+Operating intensity levels and room-type composition are subsequently examined to provide additional descriptive information about the characteristics of identified hosts and their associated listings.
+
+Room type remains a supplementary descriptive variable and does not influence the professionalisation classification.
+
+Let $\mathcal{P}$ denote the set of potentially
+professional host accounts identified by the model,
+and let $\mathcal{K}$ denote the set of all host
+accounts with a non-missing classification.
+
+The number of potentially professional hosts is:
+
+$$
+N_P=|\mathcal{P}|
+$$
+
+The professional host share is calculated as:
+
+$$
+p_H=\frac{|\mathcal{P}|}{|\mathcal{K}|}\times100\%
+$$
+
+The number of listings managed by identified hosts is:
+
+$$
+L_P=\sum_{h\in\mathcal{P}}S_h
+$$
+
+The corresponding listing share is:
+
+$$
+p_L=
+\frac{\sum_{h\in\mathcal{P}}S_h}
+{\sum_{h\in\mathcal{K}}S_h}
+\times100\%
+$$
+
+where $S_h$ denotes the number of distinct listings
+managed by host account $h$.
+
+Unclassified accounts and their associated listings
+are excluded from the denominators of these measures.
+
+As no unclassified accounts are observed in the current
+dataset, the denominators correspond to the full
+observed host and listing populations.
+
+```{python}
+#| label: q2-cell-18
+professional=model_hosts.Professional.fillna(False)
+classified=model_hosts.Professional.notna()
+professional_count=int(professional.sum())
+professional_listings=int(model_hosts.loc[professional,'Scale'].sum())
+professional_share=100*professional_count/classified.sum()
+listing_share=100*professional_listings/model_hosts.loc[classified,'Scale'].sum()
+print(f'Potential professional accounts: {professional_count:,} ({professional_share:.2f}% of classified accounts)')
+print(f'Managed listings: {professional_listings:,} ({listing_share:.2f}% of classified listings)')
+print('Unclassified accounts:',int((~classified).sum()))
+route_order=['A only: scale','B only: intensity','A ∩ B: both direct','C: composite (A+B)','A: intensity unknown','Not identified','Unclassified']
+route_colors=[BLUE,MID_RED,MID_BLUE,RED,LIGHT_BLUE,GREY,'#E7E7E7']
+route_summary=model_hosts.groupby('Identification_Route').agg(Hosts=('Scale','size'),Listings=('Scale','sum')).reindex(route_order,fill_value=0)
+route_summary['Host_Share_All']=100*route_summary.Hosts/len(model_hosts)
+route_summary['Listing_Share_All']=100*route_summary.Listings/model_hosts.Scale.sum()
+display(route_summary.round(2))
+assert route_summary.Hosts.sum()==len(model_hosts)
+fig,ax=plt.subplots(figsize=(9,5))
+show=route_summary[route_summary.Hosts>0]
+bars=ax.barh(show.index,show.Hosts,color=[route_colors[route_order.index(x)] for x in show.index])
+ax.bar_label(bars,labels=[f'{v:,}' for v in show.Hosts],padding=5,fontsize=10)
+ax.invert_yaxis()
+ax.set_xlim(0,show.Hosts.max()*1.2)
+ax.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.set(xlabel='Host accounts',title='Mutually exclusive identification routes')
+ax.grid(axis='x',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_identification_routes.png')
+
+fig,ax=plt.subplots(figsize=(8,3.5))
+for y,total,p in [(0,classified.sum(),professional_count),(1,model_hosts.loc[classified,'Scale'].sum(),professional_listings)]:
+    percent=100*p/total
+    ax.barh(y,percent,color=BLUE,height=.5,label='Potential professional' if y==0 else None)
+    ax.barh(y,100-percent,left=percent,color=LIGHT_RED,height=.5,label='Other classified' if y==0 else None)
+    ax.text(percent/2,y,f'{percent:.1f}%',ha='center',va='center',color='white',fontweight='bold')
+    ax.text((100+percent)/2,y,f'{100-percent:.1f}%',ha='center',va='center',color=Q2_DARK,fontweight='bold')
+ax.set_yticks([0,1],['Host accounts','Listings'])
+ax.invert_yaxis()
+ax.set_xlim(0,100)
+ax.xaxis.set_major_formatter(PercentFormatter(100))
+ax.set_title('Professional accounts and listing share')
+ax.legend(loc='upper center',bbox_to_anchor=(.5,-.2),ncol=2)
+finish_q2(fig,'Q2_host_listing_share.png')
+```
+
+### Results and Interpretation
+
+Under the baseline classification framework, 12,186 out of 51,348 host accounts are identified as potentially professional, representing 23.73% of the observed host population.
+
+These accounts collectively manage 48,870 listings, equivalent to 53.15% of the London Airbnb listing stock.
+
+The mutually exclusive classification categories reveal different contributions from the identification routes. The intensity-only route identifies the largest number of additional accounts among the exclusive categories, with 6,890 hosts managing 8,056 listings. In contrast, the scale-only route identifies 3,505 hosts managing 29,195 listings, accounting for 31.75% of the total listing stock.
+
+A further 1,434 hosts satisfy both direct criteria and manage 10,905 listings. The composite route contributes an additional 357 hosts and 714 listings, representing approximately 2.93% of all identified accounts.
+
+The identified group manages an average of 4.01 listings per host, compared with 1.10 among hosts not identified by the model.
+
+These results demonstrate that the identified population accounts for a disproportionately large share of the observed listing stock. However, this concentration is partly inherent in the classification framework because portfolio size is itself an identification criterion.
+
+The estimates should therefore be interpreted as a description of market structure under the proposed operational definition, rather than independent evidence validating professional status.
+
+```{python}
+#| label: q2-cell-19
+display(pd.crosstab(model_hosts.Intensity_Level,model_hosts.Identification_Route))
+# Room type is descriptive only.
+room_summary=pd.crosstab(q2.room_type,q2.host_id.map(model_hosts.Professional),normalize='columns')*100
+print('Room type composition by classified status (%)')
+display(room_summary.round(2))
+```
+
+### Supplementary Analysis of Host and Listing Characteristics
+
+#### Operating Intensity by Identification Route
+
+The cross-tabulation of operating intensity and identification routes demonstrates consistency with the classification framework.
+
+A total of 2,929 hosts in the low-intensity category are identified through portfolio scale alone, illustrating that larger portfolios do not necessarily exhibit high mean occupancy.
+
+All 357 hosts identified through the composite route fall within the moderate-intensity category, consistent with the effective occupancy requirement established in Stage 5.
+
+These patterns reflect the structure of the classification rules and should not be interpreted as independent validation of professional status.
+
+#### Room-Type Composition
+
+Room-type composition is calculated as the proportion of each accommodation type within the listings associated with each classification group:
+
+$$
+R_{r,g}=
+\frac{L_{r,g}}
+{\sum_{r'}L_{r',g}}
+\times100\%
+$$
+
+where $L_{r,g}$ denotes the number of listings of room type $r$ within classification group $g$.
+
+Entire homes and apartments account for 69.62% of listings managed by potentially professional hosts, compared with 62.79% among other classified hosts, a difference of 6.83 percentage points.
+
+Conversely, private rooms account for 29.67% of listings managed by identified hosts, compared with 37.07% among other classified hosts.
+
+As room type is excluded from the classification criteria, these differences provide supplementary descriptive evidence about the accommodation composition of the identified market segment.
+
+However, entire-home listings cannot automatically be equated with distinct residential units or housing withdrawn from the long-term rental market. This distinction is examined further in Q3.
+
+## Sensitivity and Robustness Assessment
+
+### Methodology
+
+The baseline estimate of potentially professional hosts depends on the selected classification thresholds and indicator weights. Sensitivity analysis is therefore conducted to assess how alternative modelling assumptions influence the estimated size and market share of the identified population.
+
+The portfolio-scale threshold is held constant at three listings throughout the analysis.
+
+Two complementary sensitivity analyses are undertaken.
+
+First, a one-way sensitivity analysis varies the operating-intensity threshold while retaining the baseline HPI threshold and selected indicator weights. Intensity normalisation is recalculated for each alternative threshold to maintain consistency between the direct and composite classification routes.
+
+Second, a joint sensitivity analysis simultaneously varies the operating-intensity threshold, HPI threshold and feasible indicator weights. The constrained weight-selection procedure established in Stage 5 is repeated for each threshold pair.
+
+All feasible scenarios are retained to construct an overall sensitivity envelope, while representative scenarios are selected using Jaccard-based classification stability.
+
+The resulting ranges describe sensitivity to alternative modelling assumptions rather than statistical confidence intervals or independently validated bounds on the true number of professional landlords.
+
+### One-way Sensitivity Analysis
+
+The operating-intensity threshold is varied across
+five alternative values:
+
+$$
+T_I\in\{60,90,120,145,190\}
+$$
+
+The remaining parameters are held constant:
+
+$$
+T_S=3,\qquad \tau=60,\qquad w=0.55
+$$
+
+Intensity normalisation is recalculated for each
+threshold:
+
+$$
+I_h^*(T_I)=100\cdot\operatorname{clip}
+\left(\frac{I_h}{T_I},0,1\right)
+$$
+
+The corresponding composite index is:
+
+$$
+HPI_h(T_I)=0.55S_h^*+0.45I_h^*(T_I)
+$$
+
+For eligible two-listing hosts, the effective
+occupancy threshold becomes:
+
+$$
+T_{\mathrm{eff}}(T_I)=
+\frac{T_I(60-50\times0.55)}
+{100(1-0.55)}
+=\frac{13}{18}T_I
+$$
+
+Consequently, varying the intensity benchmark affects
+both direct intensity identification and supplementary
+composite identification.
+
+```{python}
+#| label: q2-cell-21
+def summarise_scenario(data,t,h,w):
+    """Summarise host and listing exposure for one parameter combination."""
+    a,b,c,p=classify_hosts(data,t,h,w)
+    mask=p.fillna(False)
+    known=p.notna()
+    count=int(mask.sum())
+    listings=int(data.loc[mask,'Scale'].sum())
+    return {'Intensity_Threshold':t,'HPI_Threshold':h,'Scale_Weight':w,'Intensity_Weight':1-w,
+            'Scale_Identified':int(a.sum()),'Intensity_Identified':int(b.sum()),'Direct_Overlap':int((a&b).sum()),
+            'Additional_Composite':int(c.sum()),'Professional_Hosts':count,'Professional_Share':100*count/known.sum(),
+            'Professional_Listings':listings,'Listing_Share':100*listings/data.loc[known,'Scale'].sum(),
+            'Unclassified_Hosts':int((~known).sum())}
+
+threshold_sensitivity=pd.DataFrame([summarise_scenario(model_hosts,t,hpi_threshold,w_scale) for t in intensity_thresholds])
+display(threshold_sensitivity.round(2))
+fig,ax=plt.subplots(figsize=(8,4.7))
+ax.plot(threshold_sensitivity.Intensity_Threshold,threshold_sensitivity.Professional_Hosts,color=BLUE,marker='o',lw=2.3,label='All identified')
+ax.plot(threshold_sensitivity.Intensity_Threshold,threshold_sensitivity.Additional_Composite,color=RED,marker='s',lw=2,label='Composite additions only')
+ax.axvline(90,ls='--',color=GREY,label='Baseline: 90 nights')
+ax.set_xticks(intensity_thresholds)
+ax.set(xlabel='Intensity threshold (nights)',ylabel='Host accounts',title='Sensitivity to the intensity benchmark')
+ax.yaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.legend()
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_threshold_sensitivity.png')
+```
+
+### Results of One-way Sensitivity Analysis
+
+The estimated number of potentially professional hosts decreases from 14,533 to 7,952 as the operating-intensity threshold increases from 60 to 190 nights, corresponding to a reduction of approximately 45.28%.
+
+The identified host share ranges from 15.49% to 28.30%, while the associated listing share ranges from 47.55% to 56.18%.
+
+The number of accounts identified through the composite route does not decrease monotonically. This reflects changes in both the position and width of the effective occupancy interval for eligible two-listing hosts.
+
+The listing share is comparatively less sensitive to changes in the intensity benchmark, partly because the fixed scale-based criterion continues to identify larger portfolios across all scenarios.
+
+These findings indicate that the precise number of identified hosts is sensitive to the operating-intensity benchmark, while their substantial presence within the observed listing stock is more persistent across the tested scenarios.
+
+### Joint Sensitivity Analysis
+
+The joint sensitivity analysis evaluates alternative
+combinations of the intensity threshold, HPI threshold
+and indicator weights.
+
+The parameter grids are defined as:
+
+$$
+\mathcal{T}=\{60,90,120,145,190\}
+$$
+
+$$
+\mathcal{H}=\{50,55,60,65,70,75,80\}
+$$
+
+$$
+\mathcal{W}_0=\{0.20,0.25,\ldots,0.80\}
+$$
+
+The feasible weight set for each HPI threshold is:
+
+$$
+\mathcal{W}(\tau)=
+\left\{
+w\in\mathcal{W}_0:
+1-\frac{\tau}{100}
+\leq w<
+\frac{100-\tau}{50}
+\right\}
+$$
+
+The joint feasible parameter space is therefore:
+
+$$
+\Theta=
+\left\{
+(T_I,\tau,w):
+T_I\in\mathcal{T},
+\tau\in\mathcal{H},
+w\in\mathcal{W}(\tau)
+\right\}
+$$
+
+The total number of feasible scenarios is:
+
+$$
+|\Theta|=5\times45=225
+$$
+
+For each threshold pair, the representative weight
+is selected using the Jaccard-based stability procedure
+established in Stage 5.
+
+This produces 35 representative scenarios:
+
+$$
+N_{\mathrm{representative}}=5\times7=35
+$$
+
+All feasible scenarios are retained for the sensitivity
+envelope, while representative scenarios are used to
+visualise the joint effects of alternative thresholds.
+
+```{python}
+#| label: q2-cell-22
+# Re-search feasible weights for every pair of thresholds.
+all_scenarios=[]
+representative_scenarios=[]
+for t in intensity_thresholds:
+    for h in hpi_thresholds:
+        grid,_,selected_w=search_weights(model_hosts,t,h)
+        if selected_w is None:
+            continue
+        for row in grid.itertuples(index=False):
+            summary=summarise_scenario(model_hosts,t,h,row.Scale_Weight)
+            summary.update({'Stability':row.Stability,'Selected':row.Selected,'Tied_Best':row.Tied_Best})
+            all_scenarios.append(summary)
+            if row.Selected: representative_scenarios.append(summary)
+joint_sensitivity=pd.DataFrame(all_scenarios)
+representative_grid=pd.DataFrame(representative_scenarios)
+print('Feasible joint scenarios:',len(joint_sensitivity))
+print('Representative threshold pairs:',len(representative_grid))
+display(representative_grid.round(3))
+
+for value,title,file,cmap in [('Professional_Hosts','Total identified host accounts','Q2_joint_total_heatmap.png',BLUE_CMAP),('Additional_Composite','Additional composite-route accounts','Q2_joint_composite_heatmap.png',RED_CMAP)]:
+    pivot=representative_grid.pivot(index='HPI_Threshold',columns='Intensity_Threshold',values=value).reindex(index=hpi_thresholds,columns=intensity_thresholds)
+    fig,ax=plt.subplots(figsize=(8.4,5.5))
+    im=ax.imshow(pivot.values,cmap=cmap,aspect='auto')
+    ax.set_xticks(range(len(pivot.columns)),pivot.columns)
+    ax.set_yticks(range(len(pivot.index)),pivot.index)
+    ax.set(xlabel='Intensity threshold (nights)',ylabel='HPI threshold',title=title+'\n(representative weight at each pair)')
+    for r in range(len(pivot.index)):
+        for col in range(len(pivot.columns)):
+            v=pivot.iloc[r,col]
+            ax.text(col,r,f'{v:,.0f}' if pd.notna(v) else '—',ha='center',va='center',fontsize=9,color='white' if pd.notna(v) and im.norm(v)>.62 else Q2_DARK)
+    fig.colorbar(im,ax=ax,shrink=.8)
+    finish_q2(fig,file)
+
+print('Fixed-weight intensity scenario range:', threshold_sensitivity.Professional_Hosts.min(), 'to',threshold_sensitivity.Professional_Hosts.max())
+print('Full joint scenario range:', joint_sensitivity.Professional_Hosts.min(),'to',joint_sensitivity.Professional_Hosts.max())
+complete=model_hosts.Intensity_Coverage.eq(1)
+print('Complete occupancy coverage:',int(complete.sum()),'| Identified share among complete accounts:',round(100*model_hosts.loc[complete,'Professional'].mean(),2),'%')
+```
+
+### Sensitivity Scenario Envelope
+
+Let $\theta=(T_I,\tau,w)$ denote a feasible parameter
+combination within the joint parameter space $\Theta$.
+
+The number of identified hosts under scenario $\theta$
+is defined as:
+
+$$
+N_P(\theta)=|\mathcal{P}(\theta)|
+$$
+
+The sensitivity scenario envelope is calculated as:
+
+$$
+\mathcal{R}_N=
+\left[
+\min_{\theta\in\Theta}N_P(\theta),
+\max_{\theta\in\Theta}N_P(\theta)
+\right]
+$$
+
+Across all 225 feasible scenarios:
+
+$$
+\mathcal{R}_N=[7676,14941]
+$$
+
+The corresponding host-share range is:
+
+$$
+\mathcal{R}_H=[14.95\%,29.10\%]
+$$
+
+This envelope represents variation across the specified
+modelling assumptions rather than sampling uncertainty.
+
+It should not be interpreted as a statistical confidence
+interval or as a guaranteed bound on the true number
+of professional landlords.
+
+### Parameter Non-identifiability
+
+Under the fixed scale threshold of three listings, the composite classification rule is equivalent to a weight-dependent occupancy threshold for eligible two-listing hosts:
+
+$$
+T_{\mathrm{eff}}=
+\frac{T_I(\tau-50w)}
+{100(1-w)}
+$$
+
+Different combinations of the HPI threshold and indicator weights may therefore produce identical effective occupancy thresholds and classification outcomes.
+
+A particular case occurs when the HPI threshold equals 50:
+
+$$
+T_{\mathrm{eff}}=\frac{T_I}{2}
+$$
+
+Under this condition, the effective occupancy threshold is independent of the feasible indicator weights. This explains the perfect Jaccard stability observed across weighting scenarios at this HPI threshold.
+
+Consequently, classification stability does not establish the unique identifiability of the indicator weights or their true relative importance.
+
+The selected baseline weights should be interpreted as a representative modelling convention rather than uniquely estimated parameters.
+
+### Results and Robustness Assessment
+
+The 225 feasible combinations yield 7,676–14,941 potentially professional accounts (14.95%–29.10%); 35 representative threshold-pair scenarios are also retained. Intensity affects both direct and composite identification, whereas the HPI cutoff affects only the composite route. The scenario envelope is conditional on the tested grid and fixed scale threshold, not a confidence interval.
+
+## Spatial Distribution of Professional Activity
+
+### Methodology
+
+The final stage integrates the baseline classification results, sensitivity analysis and spatial distribution of potentially professional Airbnb operations across London.
+
+The baseline model provides a representative estimate of the number of potentially professional host accounts and their associated listings, while the joint sensitivity analysis establishes the range of estimates under alternative feasible modelling assumptions.
+
+To examine spatial variation, host-level classifications are linked back to individual listings using the unique host identifier. Borough-level statistics are then calculated using distinct listing and host identifiers.
+
+Three complementary visualisations are produced: a ranking of the ten boroughs with the highest professional listing shares, a listing-level point map and a borough-level choropleth map.
+
+These visualisations distinguish the geographical distribution of individual listings from the relative prevalence of potentially professional operations within each borough.
+
+### Borough-level Spatial Analysis
+
+Host-level classifications are linked to individual
+listings through a many-to-one join using the unique
+host identifier.
+
+Let $P_b$ denote the number of distinct listings
+managed by potentially professional hosts in borough
+$b$, and let $K_b$ denote the number of classified
+listings within the same borough.
+
+The borough-level professional listing share is
+defined as:
+
+$$
+R_b=\frac{P_b}{K_b}\times100\%
+$$
+
+Listings with missing host classifications are
+excluded from the denominator.
+
+As no unclassified hosts are observed in the current
+dataset, the classified listing count corresponds
+to the total observed listing count in each borough.
+
+The resulting measure describes the relative
+prevalence of potentially professional operations
+within the local Airbnb listing stock.
+
+Host counts are not additive across boroughs because individual host accounts may manage listings in multiple geographical areas. Borough-level listing shares are therefore used as the primary measure of spatial variation.
+
+```{python}
+#| label: q2-cell-24
+final_summary=pd.DataFrame({'Indicator':['Total observed hosts','Classified hosts','Unclassified hosts','A (all scale)','B (all intensity)','A and B direct overlap','C (additional composite)','Scale weight','Intensity weight','HPI threshold','Potential professional hosts','Professional share of classified hosts (%)','Professional listings','Professional share of classified listings (%)','Fixed-weight scenario minimum','Fixed-weight scenario maximum','Joint scenario minimum','Joint scenario maximum'],
+    'Value':[len(model_hosts),int(classified.sum()),int((~classified).sum()),int(A.sum()),int(B.sum()),int((A&B).sum()),int(C.sum()),w_scale,w_intensity,hpi_threshold,professional_count,professional_share,professional_listings,listing_share,threshold_sensitivity.Professional_Hosts.min(),threshold_sensitivity.Professional_Hosts.max(),joint_sensitivity.Professional_Hosts.min(),joint_sensitivity.Professional_Hosts.max()]})
+display(final_summary.round(4))
+q2_spatial=q2.merge(model_hosts[['HPI','Intensity_Level','Professional','Identification_Route']],left_on='host_id',right_index=True,how='left',validate='many_to_one')
+professional_properties=q2_spatial[q2_spatial.Professional.fillna(False)].copy()
+classified_listings=q2_spatial[q2_spatial.Professional.notna()]
+borough='neighbourhood_cleansed'
+borough_summary=pd.DataFrame({'Total_Listings':q2_spatial.groupby(borough).id.nunique(),'Professional_Hosts':professional_properties.groupby(borough).host_id.nunique(),'Professional_Listings':professional_properties.groupby(borough).id.nunique(),'Classified_Listings':classified_listings.groupby(borough).id.nunique()}).fillna(0)
+borough_summary['Professional_Listing_Share']=100*borough_summary.Professional_Listings/borough_summary.Classified_Listings.replace(0,np.nan)
+borough_summary=borough_summary.sort_values('Professional_Listing_Share',ascending=False)
+display(borough_summary.round(2))
+fig,ax=plt.subplots(figsize=(8.4,5.6))
+top=borough_summary.Professional_Listing_Share.head(10).sort_values()
+bars=ax.barh(top.index,top,color=BLUE)
+ax.bar_label(bars,fmt='%.1f%%',padding=4,fontsize=9)
+ax.set_xlim(0,110)
+ax.set_xticks(np.arange(0,101,20))
+ax.xaxis.set_major_formatter(PercentFormatter(100))
+ax.set(xlabel='Share of classified listings',title='Top 10 boroughs by professional listing share')
+ax.grid(axis='x',alpha=.15)
+ax.set_axisbelow(True)
+finish_q2(fig,'Q2_borough_professional_share.png')
+```
+
+### Borough-level Results
+
+The highest professional listing shares occur in the City of London (82.34%), Westminster (76.57%), Kensington and Chelsea (70.83%) and Camden (67.56%). Westminster has 8,289 identified listings versus 527 in the City, illustrating the difference between relative share and absolute exposure.
+
+### Listing-level Spatial Distribution
+
+Individual Airbnb listings are mapped according to their host-level professionalisation classification.
+
+Longitude and latitude coordinates are converted into point geometries using WGS 84 (EPSG:4326) and subsequently reprojected to the British National Grid (EPSG:27700) for spatial visualisation.
+
+Listings are differentiated by classification status, with borough boundaries providing geographical context.
+
+All observed listings satisfy the coordinate validity checks and are retained for point mapping.
+
+The point map provides a descriptive representation of the geographical distribution of listings managed by potentially professional hosts and other classified accounts.
+
+```{python}
+#| label: fig-professional-locations
+#| fig-cap: "Listing-level spatial distribution of potential professional activity."
+
+q2_london = london_boundaries.copy()
+q2_london_boundary=q2_london[['geometry']].dissolve()
+coords=q2_spatial.copy()
+for col in ['longitude','latitude']: coords[col]=pd.to_numeric(coords[col],errors='coerce')
+valid=coords.longitude.between(-180,180)&coords.latitude.between(-90,90)
+print('Listings excluded from point map (invalid coordinates):',int((~valid).sum()))
+coords=coords.loc[valid].copy()
+q2_points=gpd.GeoDataFrame(coords,geometry=gpd.points_from_xy(coords.longitude,coords.latitude),crs='EPSG:4326').to_crs(epsg=27700)
+
+def q2_map_layout(ax):
+    xmin,ymin,xmax,ymax=q2_london.total_bounds
+    ax.set_xlim(xmin-2000,xmax+2000)
+    ax.set_ylim(ymin-3000,ymax+1800)
+    ax.set_aspect('equal')
+    ax.set_axis_off()
+    # Grid north (British National Grid), not corrected to true north.
+    ax.annotate('',xy=(.96,.95),xytext=(.96,.86),xycoords='axes fraction',arrowprops=dict(arrowstyle='-|>',lw=1.5,color=Q2_DARK,mutation_scale=20))
+    ax.text(.96,.965,'N',transform=ax.transAxes,ha='center',va='bottom',fontweight='bold',fontsize=12)
+    x0=ax.get_xlim()[0]+1800
+    y0=ax.get_ylim()[0]+1200
+    for j,fc in enumerate([Q2_DARK,'white']):
+        ax.add_patch(Rectangle((x0+j*5000,y0),5000,350,fc=fc,ec=Q2_DARK,lw=.7,zorder=10))
+    for d,label in [(0,'0'),(5000,'5'),(10000,'10 km')]:
+        ax.text(x0+d,y0+600,label,ha='center',va='bottom',fontsize=9,zorder=11)
+
+fig,ax=plt.subplots(figsize=(12,10))
+q2_london.plot(ax=ax,facecolor='#F5F5F5',edgecolor='none',zorder=0)
+for mask,color,alpha,z in [(q2_points.Professional.isna(),GREY,.65,1),((~q2_points.Professional).fillna(False),MID_RED,.75,2),(q2_points.Professional.fillna(False),BLUE,.65,3)]:
+    subset=q2_points.loc[mask]
+    ax.scatter(subset.geometry.x,subset.geometry.y,s=1.5,c=color,alpha=alpha,linewidths=0,zorder=z,rasterized=True)
+q2_london.boundary.plot(ax=ax,color='#555555',linewidth=.8,zorder=4)
+q2_london_boundary.boundary.plot(ax=ax,color='#222222',linewidth=1.4,zorder=5)
+q2_map_layout(ax)
+handles=[Line2D([0],[0],marker='o',color='none',markerfacecolor=BLUE,markeredgecolor='none',markersize=7,label='Potential professional host listings'),Line2D([0],[0],marker='o',color='none',markerfacecolor=MID_RED,markeredgecolor='none',markersize=7,label='Other classified host listings')]
+if q2_points.Professional.isna().any(): handles.append(Line2D([0],[0],marker='o',color='none',markerfacecolor=GREY,markeredgecolor='none',markersize=7,label='Unclassified listings'))
+ax.legend(handles=handles,loc='lower right',frameon=True,facecolor='white',edgecolor='#dddddd')
+ax.set_title('Spatial distribution of potential professional host listings',pad=16)
+fig.text(.10,.025,'Source: Inside Airbnb, London, September 2026; boundary: supplied London Boroughs GeoPackage.\nBritish National Grid (EPSG:27700); arrow indicates grid north.',fontsize=9,color='#555555')
+fig.tight_layout(rect=[0,.06,1,1])
+fig.savefig(Q2_OUT/'Q2_spatial_distribution.png',dpi=300,bbox_inches='tight',facecolor='white')
+plt.show()
+plt.close(fig)
+```
+
+See @fig-professional-locations for the corresponding visual output.
+
+### Borough-level Choropleth Mapping
+
+A choropleth map is constructed to examine geographical variation in professional listing shares across London.
+
+Borough-level statistics are joined to the supplied administrative boundary dataset using borough names, with a one-to-one validation check.
+
+All 33 geographical areas are successfully matched, including the City of London.
+
+A continuous sequential colour scale is applied using the observed minimum and maximum professional listing shares. Darker colours represent a higher proportion of listings managed by potentially professional hosts.
+
+Unlike the listing-level point map, the choropleth map adjusts for differences in the total number of classified listings across boroughs, allowing their relative professionalisation shares to be compared.
+
+The London-wide professional listing share is
+equivalent to the listing-weighted average of
+borough-level shares:
+
+$$
+R_{\mathrm{London}}
+=
+\frac{\sum_b K_bR_b}{\sum_b K_b}
+$$
+
+where $K_b$ denotes the number of classified
+listings in borough $b$.
+
+```{python}
+#| label: fig-professional-share
+#| fig-cap: "Borough-level share of listings associated with potentially professional accounts."
+# Borough-level choropleth: shares by listing, not by distinct hosts.
+
+
+# Custom blue colour gradient
+MAP_BLUE_CMAP = LinearSegmentedColormap.from_list(
+    'map_blue',
+    ['#FFFFFF', '#D5E5F4', '#94BBDD',
+     '#5588B5', '#2F5E87', '#173A5E'],
+    N=256
+)
+
+# Merge borough-level statistics
+map_boroughs = q2_london.merge(
+    borough_summary[['Professional_Listing_Share']],
+    left_on='name',
+    right_index=True,
+    how='left',
+    validate='one_to_one'
+)
+
+print(
+    'Unmatched borough names:',
+    map_boroughs.loc[
+        map_boroughs.Professional_Listing_Share.isna(),
+        'name'
+    ].tolist()
+)
+
+# Set colour limits based on the observed data range
+vmin = map_boroughs['Professional_Listing_Share'].min()
+vmax = map_boroughs['Professional_Listing_Share'].max()
+
+fig, ax = plt.subplots(figsize=(10, 8))
+
+map_boroughs.plot(
+    column='Professional_Listing_Share',
+    ax=ax,
+    cmap=MAP_BLUE_CMAP,
+    vmin=vmin,
+    vmax=vmax,
+    edgecolor='#555555',
+    linewidth=0.65,
+    legend=True,
+    legend_kwds={
+        'label': 'Potential professional listing share (%)',
+        'shrink': 0.65
+    },
+    missing_kwds={
+        'color': '#eeeeee',
+        'hatch': '///',
+        'label': 'No matched data'
+    }
+)
+
+# London boundary
+q2_london_boundary.boundary.plot(
+    ax=ax,
+    color='#222222',
+    linewidth=1.2
+)
+
+q2_map_layout(ax)
+
+ax.set_title(
+    'Potential professional listing share by London borough',
+    pad=14
+)
+
+fig.text(
+    .08, .025,
+    'Source: Inside Airbnb, September 2026; supplied London '
+    'Boroughs GeoPackage. Denominator: classified listings.',
+    fontsize=8.5,
+    color='#555555'
+)
+
+fig.tight_layout(rect=[0, .05, 1, 1])
+
+fig.savefig(
+    Q2_OUT / 'Q2_borough_choropleth.png',
+    dpi=300,
+    bbox_inches='tight',
+    facecolor='white'
+)
+
+plt.show()
+plt.close(fig)
+```
+
+See @fig-professional-share for the corresponding visual output.
+
+### Spatial Results and Interpretation
+
+Shares range from 35.16% in Lewisham to 82.34% in the City of London; 13 of 33 areas exceed 50%. These descriptive patterns do not establish causal drivers or stability of borough rankings under alternative classification parameters.
+
+```{python}
+#| label: q2-cell-27
+if EXPORT_LISTING_LEVEL_AUDITS:
+    model_hosts.to_csv(Q2_OUT / 'Q2_hosts.csv')
+weight_results.to_csv(Q2_OUT/'Q2_weight_sensitivity.csv',index=False)
+jaccard_matrix.to_csv(Q2_OUT/'Q2_jaccard_matrix.csv')
+route_summary.to_csv(Q2_OUT/'Q2_identification_routes.csv')
+threshold_sensitivity.to_csv(Q2_OUT/'Q2_threshold_sensitivity.csv',index=False)
+joint_sensitivity.to_csv(Q2_OUT/'Q2_joint_sensitivity.csv',index=False)
+representative_grid.to_csv(Q2_OUT/'Q2_representative_scenarios.csv',index=False)
+borough_summary.to_csv(Q2_OUT/'Q2_boroughs.csv')
+final_summary.to_csv(Q2_OUT/'Q2_final_summary.csv',index=False)
+print('Saved tables and figures to:',Q2_OUT.resolve())
+```
+
+## Summary and Methodological Limitations
+
+The baseline identifies 12,186 of 51,348 accounts (23.73%) associated with 48,870 of 91,954 listings (53.15%). Portfolio size and estimated occupancy are proxies, and accounts are not verified landlords. Capped scores are unsuitable for ranking large operators; the composite route is equivalent to a lower occupancy cutoff for two-listing hosts. Without ground-truth labels, stability cannot establish accuracy. The sensitivity envelope describes the tested assumptions, not statistical confidence limits.
+
+## Baseline Classification for Property Estimation
+Retain the selected model, exact account/listing identifiers and sensitivity outputs from this run. The checkpoint avoids independently selecting Q3 parameters.
+
+```{python}
+#| label: q2-baseline-checkpoint
+_q2_professional_ids = set(model_hosts.index[model_hosts.Professional.fillna(False)])
+_q2_affected_listing_ids = set(q2.loc[q2.host_id.isin(_q2_professional_ids), 'id'])
+_q2_selected_scale_weight = float(w_scale)
+_q2_baseline_hosts = model_hosts.copy()
+_q2_baseline_listings = q2.copy()
+_q2_baseline_scale_threshold = scale_threshold
+_q2_baseline_intensity_threshold = intensity_threshold
+_q2_baseline_hpi_threshold = hpi_threshold
+_q2_baseline_joint_sensitivity = joint_sensitivity.copy()
+_q2_baseline_fixed_sensitivity = threshold_sensitivity.copy()
+```
+
+# Estimating the Residential Scope of Regulation
+
+Q3 inherits the Q2 baseline population and compares conditional residential-unit estimates under alternative matching assumptions. Listing exposure, inferred units and legally eligible properties are distinct quantities.
+
+## Analytical Framework and Assumptions
+
+The Q3 analysis uses a maximum candidate search distance of 300 metres and a minimum cleaned description length of 100 characters.
+
+Spatial distances are measured using the British National Grid (EPSG:27700).
+
+The justification and limitations of these matching parameters are discussed in Section 3. All Q3 tables and figures are saved in the designated output directory.
+
+```{python}
+#| label: q3-reset-plot-settings
+plt.close("all")
+plt.rcParams.update(_initial_plot_settings)
+```
+
+```{python}
+#| label: q3-cell-01
+# Distances are measured in metres in EPSG:27700.
+DISTANCE = 300
+MIN_TEXT = 100
+BLUE, MID, RED, GREY = '#2F5E87', '#94BBDD', '#C14D45', '#B7BEC7'
+plt.rcParams.update({'font.size': 11, 'axes.spines.top': False,
+                     'axes.spines.right': False, 'figure.facecolor': 'white'})
+
+
+def finish_q3(fig, name):
+    """Save a Q3 chart using the Q3 output directory."""
+    save_figure(fig, Q3_OUT, name)
+```
+
+## Defining the Population of Interest
+
+### Methodology
+
+The Q3 analysis inherits the exact host-level classification results and associated listing identifiers from the Q2 baseline checkpoint.
+
+The selected portfolio-scale threshold, operating-intensity threshold, HPI threshold and indicator weights are retained without modification.
+
+Rather than independently reconstructing the professionalisation model, Q3 reuses the cleaned listing dataset and host-level classification flags generated in Q2.
+
+Additional listing attributes required for conditional property matching are subsequently loaded from the same September 2026 Inside Airbnb dataset.
+
+These attributes are linked to the affected listings using unique listing identifiers, with a one-to-one merge validation to prevent unintended duplication.
+
+This approach ensures that differences between listing-level and residential-unit estimates arise from the property-matching procedure rather than changes to the professional-host classification framework.
+
+Let $\mathcal{H}$ denote the set of observed host
+accounts and $\mathcal{L}$ denote the set of observed
+Airbnb listings.
+
+The potentially professional host population inherited
+from Q2 is:
+
+$$
+\mathcal{P}=A\cup B\cup C
+$$
+
+Define a mapping from each listing to its associated
+host account:
+
+$$
+g:\mathcal{L}\rightarrow\mathcal{H}
+$$
+
+The initial listing population for Q3 is defined as:
+
+$$
+\mathcal{L}_P=
+\{l\in\mathcal{L}:g(l)\in\mathcal{P}\}
+$$
+
+The proportion of listings associated with potentially
+professional hosts is:
+
+$$
+p_L=
+\frac{|\mathcal{L}_P|}{|\mathcal{L}|}
+\times100\%
+$$
+
+This listing population provides the starting point
+for subsequent conditional residential-unit estimation.
+
+```{python}
+#| label: q3-cell-03
+# Reuse cleaned Q2 data and model flags; read only the extra matching attributes.
+q3_listing_base = _q2_baseline_listings.copy()
+q3_hosts = _q2_baseline_hosts.copy()
+q3_professional = q3_hosts['Professional'].fillna(False)
+q3_scale_flag = q3_hosts['Scale_Flag']
+q3_intensity_flag = q3_hosts['Intensity_Flag'].fillna(False)
+q3_composite_flag = q3_hosts['Composite_Flag'].fillna(False)
+
+matching_columns = ['id', 'name', 'description', 'property_type', 'bedrooms',
+                    'bathrooms', 'bathrooms_text', 'beds', 'accommodates']
+extra = pd.read_csv(LISTINGS_FILE, usecols=matching_columns, low_memory=False).drop_duplicates()
+assert extra.id.is_unique, 'Check conflicting property-matching attributes for the same listing ID.'
+affected = q3_listing_base.loc[q3_listing_base.id.isin(_q2_affected_listing_ids)].merge(
+    extra, on='id', validate='one_to_one'
+)
+print('All listings:', len(q3_listing_base), '| All accounts:', len(q3_hosts))
+print('Routes A, B, overlap, C:', q3_scale_flag.sum(), q3_intensity_flag.sum(),
+      (q3_scale_flag & q3_intensity_flag).sum(), q3_composite_flag.sum())
+print('Professional accounts:', q3_professional.sum(), '| Listings:', len(affected),
+      '| Share of all listings:', round(100 * len(affected) / len(q3_listing_base), 2))
+```
+
+### Results and Interpretation
+
+The inherited baseline classification identifies 12,186 potentially professional host accounts managing 48,870 listings, equivalent to 53.15% of the observed London Airbnb listing stock.
+
+These results are consistent with the baseline estimates established in Q2.
+
+The 48,870 listings define the initial analytical population for Q3. They should not be interpreted as 48,870 distinct residential properties or as a verified count of properties subject to the proposed regulation.
+
+Subsequent analysis separates accommodation types and applies alternative conditional matching rules to estimate the number of potentially distinct residential units.
+
+### Integration Check: Consistency of Q2 and Q3
+
+To ensure methodological consistency, the host and listing identifier sets used in Q3 are compared directly with those retained in the Q2 baseline checkpoint.
+
+Set equality is verified rather than relying solely on equal observation counts, since datasets with identical sizes may contain different records.
+
+Listing identifier uniqueness is also checked following the additional attribute merge.
+
+These checks ensure that the subsequent residential-unit estimates are derived from exactly the same baseline population identified in Q2.
+
+```{python}
+#| label: q3-cross-question-check
+assert set(q3_hosts.index[q3_professional]) == _q2_professional_ids, 'Q2 and Q3 professional accounts differ.'
+assert set(affected.id) == _q2_affected_listing_ids, 'Q2 and Q3 affected listings differ.'
+assert affected.id.is_unique
+print('Q2–Q3 consistency verified:', len(_q2_professional_ids), 'accounts and', len(_q2_affected_listing_ids), 'listings.')
+```
+
+## Accommodation Types and Analytical Scope
+
+### Methodology
+
+The listings associated with potentially professional hosts are first disaggregated by accommodation type to establish the analytical population for residential-unit estimation.
+
+This distinction is necessary because Airbnb listings do not have a uniform relationship with physical residential units. An entire-home listing may represent a complete dwelling, whereas multiple private-room listings may correspond to different rooms within the same dwelling.
+
+Entire-home and private-room listings are therefore retained as the primary analytical population for conditional residential-unit estimation.
+
+In Scenarios A–C, each entire-home listing is initially counted independently, while alternative matching rules are applied to private-room listings and their potential relationships with entire-home listings.
+
+A supplementary Scenario D examines possible duplication among entire-home listings.
+
+Hotel rooms and shared rooms are reported separately because their relationship with distinct residential units cannot be reliably established using the available listing attributes. Their separate treatment does not imply legal exemption from the proposed regulation.
+
+Missing room-type values, if present, are retained as an unknown category in the descriptive summary.
+
+Let $\mathcal{L}_P$ denote the set of listings
+associated with potentially professional hosts.
+
+The observed listings are partitioned into five
+mutually exclusive accommodation categories:
+
+$$
+\mathcal{L}_P=
+\mathcal{E}\cup\mathcal{R}\cup
+\mathcal{H}\cup\mathcal{S}\cup\mathcal{U}
+$$
+
+where the sets represent entire homes, private rooms,
+hotel rooms, shared rooms and unknown room types,
+respectively.
+
+The corresponding listing counts satisfy:
+
+$$
+|\mathcal{L}_P|=E+R+H+S+U
+$$
+
+The proportion of each accommodation type is:
+
+$$
+p_t=\frac{N_t}{|\mathcal{L}_P|}\times100\%
+$$
+
+The primary population for conditional residential-unit
+estimation is defined as:
+
+$$
+\mathcal{L}_{res}=\mathcal{E}\cup\mathcal{R}
+$$
+
+Its listing count is:
+
+$$
+N_{res}=E+R
+$$
+
+This population represents candidate residential
+listings rather than verified distinct dwellings.
+
+```{python}
+#| label: q3-cell-05
+types=affected.room_type.fillna('Unknown').value_counts().rename('Listings').to_frame()
+types['Share (%)']=100*types.Listings/len(affected)
+display(types.round(2))
+types.to_csv(Q3_OUT/'Q3_room_types.csv')
+pd.crosstab(affected.property_type.fillna('Unknown'),affected.room_type.fillna('Unknown')).to_csv(Q3_OUT/'Q3_property_type_check.csv')
+E=int(affected.room_type.eq('Entire home/apt').sum())
+R=int(affected.room_type.eq('Private room').sum())
+fig,ax=plt.subplots(figsize=(8,4))
+bars=ax.barh(types.index,types.Listings,color=[BLUE if x=='Entire home/apt' else MID if x=='Private room' else GREY for x in types.index])
+ax.invert_yaxis()
+ax.bar_label(bars,labels=[f'{v:,} ({p:.1f}%)' for v,p in zip(types.Listings,types['Share (%)'])],padding=5)
+ax.set(xlim=(0,max(types.Listings)*1.35),xlabel='Listings',title='Accommodation types within potential policy scope')
+ax.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+finish_q3(fig,'Q3_room_types.png')
+```
+
+### Results and Interpretation
+
+Among the 48,870 listings associated with potentially professional hosts, 34,021 are entire homes or apartments (69.62%), while 14,501 are private rooms (29.67%).
+
+Together, these two accommodation categories account for 48,522 listings, representing approximately 99.29% of the initial analytical population.
+
+The remaining 348 listings comprise 199 hotel rooms and 149 shared rooms. These categories are reported separately rather than included in the primary residential-unit estimation scenarios.
+
+The predominance of entire-home listings highlights the potential relevance of professional Airbnb operations to residential accommodation. However, entire-home listings cannot automatically be equated with distinct dwellings or properties withdrawn from the long-term housing market.
+
+Similarly, multiple private-room listings may correspond to a single residential unit.
+
+The combined population of 48,522 entire-home and private-room listings therefore provides the initial unadjusted count for subsequent conditional residential-unit estimation.
+
+## Spatial Uncertainty and Matching Criteria
+
+### Justification of the Spatial Threshold
+
+The geographical coordinates provided in Airbnb datasets do not necessarily represent the exact locations of individual properties.
+
+Inside Airbnb (n.d.) describes independently anonymised listing coordinates located within approximately 150 metres of the actual property address. Location uncertainty in short-term rental datasets is also discussed by Scottish Government (2019, Appendix 1).
+
+Under the assumed displacement limit, two listings associated with the same physical address could have reported coordinates separated by up to approximately 300 metres.
+
+A candidate search threshold of 300 metres is therefore adopted to accommodate potential coordinate displacement.
+
+Related studies, including Wachsmuth and Weisler (2018) and Gyódi (2024), provide broader context for Airbnb-related spatial research. However, they do not establish an optimal distance threshold for identifying individual dwellings.
+
+The 300-metre threshold is consequently treated as a conditional methodological assumption rather than an empirically validated property-matching rule.
+
+Spatial proximity is used in conjunction with host identifiers and textual information, rather than as sufficient evidence of shared property identity.
+
+Let $\mathbf{p}$ denote the true location of a
+property, and let $\mathbf{p}_1$ and $\mathbf{p}_2$
+denote two anonymised listing coordinates.
+
+The observed coordinates can be expressed as:
+
+$$
+\mathbf{p}_1=\mathbf{p}+\boldsymbol{\varepsilon}_1
+$$
+
+$$
+\mathbf{p}_2=\mathbf{p}+\boldsymbol{\varepsilon}_2
+$$
+
+Under the assumed maximum coordinate displacement:
+
+$$
+\|\boldsymbol{\varepsilon}_1\|_2\leq150,
+\qquad
+\|\boldsymbol{\varepsilon}_2\|_2\leq150
+$$
+
+Applying the triangle inequality gives:
+
+$$
+\begin{aligned}
+d_{12}
+&=\|\mathbf{p}_1-\mathbf{p}_2\|_2\\
+&=\|\boldsymbol{\varepsilon}_1-
+\boldsymbol{\varepsilon}_2\|_2\\
+&\leq\|\boldsymbol{\varepsilon}_1\|_2+
+\|\boldsymbol{\varepsilon}_2\|_2\\
+&\leq300\text{ m}
+\end{aligned}
+$$
+
+Therefore, 300 metres is adopted as a candidate
+search threshold under the assumed displacement model.
+
+However, spatial proximity is not sufficient evidence
+that two listings represent the same physical dwelling.
+
+### Coordinate Transformation and Distance Measurement
+
+The original longitude and latitude coordinates are expressed in WGS 84 (EPSG:4326).
+
+To enable distance calculations in metres, valid coordinates are transformed into the British National Grid (EPSG:27700).
+
+The spatial distance between listings $i$ and $j$ is calculated using the Euclidean distance between their projected coordinates:
+
+$$
+d_{ij}=
+\sqrt{(x_i-x_j)^2+(y_i-y_j)^2}
+$$
+
+where $x$ and $y$ denote the projected easting and northing coordinates.
+
+This transformation provides an appropriate planar coordinate system for local distance calculations within London.
+
+### Text Normalisation and Matching Criteria
+
+Listing descriptions are normalised before matching by decoding HTML entities, removing HTML tags, converting text to lowercase and standardising whitespace.
+
+Exact equality between cleaned descriptions is required rather than approximate textual or semantic similarity.
+
+A minimum cleaned description length of 100 characters is imposed to reduce the risk of matching listings solely on the basis of short and generic descriptions.
+
+Listings must also share the same host identifier before they can be considered for matching.
+
+These restrictions provide a conservative candidate-matching framework by requiring agreement across spatial, textual and host-level information.
+
+However, the 100-character threshold is analyst-selected rather than empirically calibrated. Identical descriptions may still be reused across different properties, while listings associated with the same dwelling may have different descriptions or host identifiers.
+
+### Matching Eligibility
+
+A listing is eligible for matching if it has finite
+projected coordinates and a cleaned description of
+at least 100 characters.
+
+For two eligible listings $i$ and $j$, the basic
+pairwise candidate-matching condition is defined as:
+
+$$
+M_{ij}=
+\begin{cases}
+1,&e_i=e_j=1,\\
+&h_i=h_j,\\
+&t_i=t_j,\\
+&d_{ij}\leq300\\
+0,&\text{otherwise}
+\end{cases}
+$$
+
+where $h_i$ denotes the host identifier, $t_i$
+denotes the cleaned description, and $d_{ij}$
+denotes the projected spatial distance.
+
+These conditions establish candidate compatibility
+rather than verified property identity.
+
+Additional group-level and uniqueness constraints
+are applied in the subsequent matching scenarios.
+
+```{python}
+#| label: q3-cell-07
+def clean_text(value):
+    """Normalise HTML, case and whitespace for conservative exact-text matching."""
+    if pd.isna(value): return ''
+    return ' '.join(re.sub(r'<[^>]*>',' ',html.unescape(str(value))).lower().split())
+res=affected[affected.room_type.isin(['Entire home/apt','Private room'])].copy()
+res['text']=res.description.map(clean_text)
+for col in ['latitude','longitude']: res[col]=pd.to_numeric(res[col],errors='coerce')
+valid=res.latitude.between(-90,90)&res.longitude.between(-180,180)
+transformer=Transformer.from_crs('EPSG:4326','EPSG:27700',always_xy=True)
+res['x'],res['y']=np.nan,np.nan
+res.loc[valid,'x'],res.loc[valid,'y']=transformer.transform(res.loc[valid,'longitude'].to_numpy(),res.loc[valid,'latitude'].to_numpy())
+res['eligible']=np.isfinite(res.x)&np.isfinite(res.y)&res.text.str.len().ge(MIN_TEXT)
+private=res[res.room_type.eq('Private room')].copy().sort_values('id')
+entire=res[res.room_type.eq('Entire home/apt')].copy().sort_values('id')
+keys=['host_id','text']
+# Group positions refer to the filtered arrays; retain original row ordering.
+private_eligible = private[private.eligible]
+private_positions = np.flatnonzero(private.eligible.to_numpy())
+private_blocks = private_eligible.groupby(keys, sort=True).indices
+print("Private rooms eligible for matching:", int(private.eligible.sum()))
+print("Private rooms retained separately because of missing coordinates or short/missing descriptions:", int((~private.eligible).sum()))
+```
+
+### Results and Interpretation
+
+Of the 14,501 private-room listings, 13,108 satisfy the eligibility requirements for conditional property matching.
+
+The remaining 1,393 listings have missing or invalid spatial information, missing descriptions or cleaned descriptions shorter than 100 characters.
+
+These ineligible listings are retained separately rather than removed from the residential estimation population.
+
+This treatment avoids unsupported merging and preserves the original listing population throughout the scenario analysis.
+
+However, matching eligibility does not establish that a listing has a duplicate or shares a dwelling with another listing. Actual grouping is determined by the additional constraints introduced in the subsequent estimation scenarios.
+
+## Residential Property Estimation Scenarios
+
+### Methodology
+
+Three progressively restrictive matching scenarios are constructed to estimate the number of potentially distinct residential units associated with the professional-host population identified in Q2.
+
+Scenario A provides an unadjusted listing-based reference without property matching.
+
+Scenario B applies complete-linkage hierarchical clustering to eligible private-room listings sharing the same host identifier and cleaned description.
+
+Scenario C extends Scenario B by identifying unique potential matches between private-room groups and entire-home listings.
+
+Entire-home listings are counted independently throughout Scenarios A–C. Listings with insufficient matching information and ambiguous mixed matches are retained separately.
+
+These scenarios represent alternative assumptions about the relationship between Airbnb listings and physical residential units. All resulting matches remain hypothetical rather than independently verified dwelling identities.
+
+### Scenario A: Unadjusted Listing-based Estimate
+
+Scenario A assumes that each entire-home listing
+and private-room listing represents a separate
+residential unit.
+
+Let $E$ and $R$ denote the numbers of entire-home
+and private-room listings, respectively.
+
+The unadjusted estimate is:
+
+$$
+N_A=E+R
+$$
+
+This scenario provides a reference against which
+subsequent matching-based reductions are evaluated.
+
+It does not establish the actual number of distinct
+residential properties.
+
+### Scenario B: Private-room Grouping
+
+Eligible private-room listings are first divided
+into candidate blocks according to their host
+identifiers and cleaned descriptions.
+
+Within each candidate block, complete-linkage
+hierarchical clustering is applied using Euclidean
+distances between projected coordinates.
+
+For two clusters $C_a$ and $C_b$, the complete-linkage
+distance is defined as:
+
+$$
+D_{\mathrm{complete}}(C_a,C_b)
+=
+\max_{\substack{i\in C_a\\j\in C_b}}d_{ij}
+$$
+
+The hierarchical clustering tree is cut at the
+300-metre distance threshold.
+
+Consequently, every resulting private-room group
+satisfies:
+
+$$
+\max_{i,j\in C_k}d_{ij}\leq300
+$$
+
+Complete linkage is preferred to single linkage
+because it prevents chain merging, whereby
+spatially distant listings could otherwise be
+connected through intermediate listings.
+
+Ineligible private-room listings are retained
+as singleton groups.
+
+Let $G$ denote the total number of private-room
+groups, including singleton groups.
+
+The estimated number of residential units under
+Scenario B is:
+
+$$
+N_B=E+G
+$$
+
+The reduction relative to Scenario A is:
+
+$$
+N_A-N_B=R-G
+$$
+
+### Scenario C: Unique Mixed Matching
+
+Scenario C extends private-room grouping by
+identifying potential overlaps between private-room
+groups and entire-home listings.
+
+A candidate mixed match requires the same host
+identifier and qualifying cleaned description.
+
+Every private-room listing within a group must
+also lie within the spatial threshold of the
+entire-home listing.
+
+The group-to-listing distance is defined as:
+
+$$
+D(C_k,j)=\max_{i\in C_k}d_{ij}
+$$
+
+A candidate pair must satisfy:
+
+$$
+D(C_k,j)\leq300
+$$
+
+Let $M_{kj}$ denote the binary candidate-matching
+indicator.
+
+The number of candidate counterparts for each
+private-room group and entire-home listing is:
+
+$$
+a_k=\sum_jM_{kj}
+$$
+
+$$
+b_j=\sum_kM_{kj}
+$$
+
+A mixed match is accepted only when:
+
+$$
+M_{kj}=1,\qquad a_k=1,\qquad b_j=1
+$$
+
+The number of accepted unique mixed matches is:
+
+$$
+O=
+\sum_k\sum_j
+M_{kj}
+\mathbf{1}(a_k=1)
+\mathbf{1}(b_j=1)
+$$
+
+The residential-unit estimate under Scenario C is:
+
+$$
+N_C=E+G-O
+$$
+
+Ambiguous candidate matches are not merged.
+This avoids unsupported allocation and prevents
+the same entire-home listing or private-room group
+from being deducted more than once.
+
+```{python}
+#| label: q3-cell-09
+#| echo: true
+# Cache coordinate and identifier arrays instead of creating thousands of sub-DataFrames.
+entire_eligible = entire[entire.eligible]
+entire_blocks = entire_eligible.groupby(keys, sort=True).indices
+entire_xy = entire_eligible[['x', 'y']].to_numpy()
+entire_ids = entire_eligible.id.to_numpy()
+private_xy = private[['x', 'y']].to_numpy()
+private_ids = private.id.to_numpy()
+private_hosts = private.host_id.to_numpy()
+private_text = private.text.to_numpy()
+private_is_eligible = private.eligible.to_numpy()
+
+
+def estimate(distance):
+    """Estimate A–C using the original complete-linkage and unique-link rules."""
+    groups = [[pos] for pos in np.flatnonzero(~private_is_eligible)]
+    for block_positions in private_blocks.values():
+        positions = private_positions[block_positions]
+        if len(positions) == 1:
+            groups.append(positions.tolist())
+        else:
+            tree = linkage(private_xy[positions], method='complete')
+            labels = fcluster(tree, t=distance, criterion='distance')
+            for label in np.unique(labels):
+                groups.append(positions[labels == label].tolist())
+    assert sum(map(len, groups)) == R
+    assert len({pos for group in groups for pos in group}) == R
+
+    membership, candidates = [], []
+    for gid, positions in enumerate(groups, start=1):
+        first = positions[0]
+        host = private_hosts[first]
+        for pos in positions:
+            membership.append({'group_id': gid, 'listing_id': private_ids[pos],
+                               'host_id': host, 'group_size': len(positions)})
+        if not private_is_eligible[first]:
+            continue
+        options = entire_blocks.get((host, private_text[first]))
+        if options is None:
+            continue
+        # Require every private listing to be within distance of the entire listing.
+        distances = cdist(private_xy[positions], entire_xy[options]).max(axis=0)
+        eligible = distances <= distance
+        for lid, max_d in zip(entire_ids[options][eligible], distances[eligible]):
+            candidates.append({'group_id': gid, 'entire_listing_id': lid,
+                               'max_distance_m': max_d})
+    membership=pd.DataFrame(membership)
+    candidates=pd.DataFrame(candidates,columns=['group_id','entire_listing_id','max_distance_m'])
+    unique=~candidates.group_id.duplicated(keep=False)&~candidates.entire_listing_id.duplicated(keep=False)
+    matches=candidates.loc[unique].copy()
+    G,O=len(groups),len(matches)
+    assert 0<=O<=min(G,E) and G<=R
+    summary={'distance_m':distance,'entire_listings':E,'private_listings':R,'private_groups':G,'private_reductions':R-G,'mixed_candidate_pairs':len(candidates),'unique_mixed_matches':O,'A':E+R,'B':E+G,'C':E+G-O}
+    return summary,membership,candidates,matches
+main,membership,candidates,matches=estimate(DISTANCE)
+display(pd.Series(main).to_frame('Count'))
+if EXPORT_LISTING_LEVEL_AUDITS:
+    membership.to_csv(Q3_OUT / 'Q3_private_group_membership.csv', index=False)
+    candidates.to_csv(Q3_OUT / 'Q3_mixed_candidates.csv', index=False)
+    matches.to_csv(Q3_OUT / 'Q3_unique_mixed_matches.csv', index=False)
+pd.DataFrame([main]).to_csv(Q3_OUT/'Q3_main_diagnostics.csv',index=False)
+sizes=membership[['group_id','group_size']].drop_duplicates().group_size.value_counts().sort_index()
+size_table=sizes.rename('Groups').to_frame()
+size_table['Listings']=size_table.index*size_table.Groups
+display(size_table)
+size_table.to_csv(Q3_OUT/'Q3_private_group_sizes.csv')
+```
+
+### Results and Interpretation
+
+Scenario A counts 48,522 candidate residential listings. Scenario B groups 14,501 private-room listings into 12,210 groups, yielding 46,231 units (−4.72%). Scenario C accepts 86 of 269 candidate mixed relationships, yielding 46,145 (−4.90%). Of the private groups, 11,152 are singletons (91.33%); the largest contains 27 listings, illustrating the risk of merging separate dwellings or commercial accommodation.
+
+### Internal Consistency Checks
+
+The private-room groups form a partition of the
+original private-room listing population:
+
+$$
+\mathcal{R}=\bigcup_{k=1}^{G}C_k
+$$
+
+$$
+C_i\cap C_j=\varnothing,\qquad i\neq j
+$$
+
+Consequently:
+
+$$
+\sum_{k=1}^{G}|C_k|=R
+$$
+
+The number of accepted mixed matches satisfies:
+
+$$
+0\leq O\leq\min(G,E)
+$$
+
+These conditions imply:
+
+$$
+\max(E,G)\leq N_C\leq N_B\leq N_A
+$$
+
+The implemented assertions verify that no private-room
+listing is lost or counted in multiple groups and
+that mixed matching cannot deduct more units than
+the available groups or entire-home listings.
+
+## Supplementary Entire-home Matching
+
+### Methodology
+
+Scenarios A–C assume that each entire-home listing represents a separate residential unit. However, multiple entire-home advertisements may correspond to the same physical property.
+
+Scenario D is therefore introduced as a supplementary analysis to examine potential duplication among entire-home listings without modifying the original three scenarios.
+
+Compared with private-room grouping, entire-home matching requires additional agreement in listing titles and structural property characteristics. These restrictions are intended to reduce the risk of incorrectly combining separate dwellings operated by the same host.
+
+Eligible entire-home listings are grouped using complete-linkage hierarchical clustering within the established spatial threshold.
+
+Following entire-home consolidation, mixed matching between private-room groups and entire-home groups is recalculated using group-level compatibility and bidirectional uniqueness requirements.
+
+The resulting estimate remains conditional on the specified matching assumptions rather than independently verified property identities.
+
+### Structural Matching Criteria
+
+Entire-home listings must share the same host identifier, cleaned listing title, qualifying cleaned description, property type, number of bedrooms, bathroom information, number of beds and accommodation capacity.
+
+Where the numerical bathroom count is unavailable, the cleaned bathroom description is used as a fallback matching attribute.
+
+Listings with missing required attributes are retained separately rather than excluded from the estimation population.
+
+These additional structural restrictions are intended to reduce false-positive matches between nearby dwellings with different physical characteristics.
+
+However, numerical and textual bathroom representations are not fully harmonised, potentially preventing some otherwise compatible listings from being matched.
+
+### Entire-home Candidate Blocking
+
+For each entire-home listing $i$, define its
+structural attribute vector as:
+
+$$
+\mathbf{z}_i=(p_i,b_i,q_i,v_i,a_i)
+$$
+
+where the components represent property type,
+bedrooms, bathroom information, beds and
+accommodation capacity.
+
+The complete matching attribute vector is:
+
+$$
+\mathbf{f}_i=(h_i,t_i,n_i,\mathbf{z}_i)
+$$
+
+where $h_i$, $t_i$ and $n_i$ denote the host
+identifier, cleaned description and cleaned
+listing title, respectively.
+
+Eligible listings are assigned to the same
+candidate block only when:
+
+$$
+\mathbf{f}_i=\mathbf{f}_j
+$$
+
+Spatial compatibility additionally requires:
+
+$$
+d_{ij}\leq300
+$$
+
+Agreement across these attributes establishes
+candidate compatibility rather than verified
+property identity.
+
+### Entire-home Grouping
+
+Complete-linkage hierarchical clustering is
+applied within each eligible entire-home
+candidate block.
+
+Every resulting entire-home group $W_k$
+satisfies:
+
+$$
+\max_{i,j\in W_k}d_{ij}\leq300
+$$
+
+Listings without sufficient matching information
+or compatible counterparts are retained as
+singleton groups.
+
+Let $H$ denote the total number of entire-home
+groups after consolidation.
+
+The reduction in the entire-home listing count is:
+
+$$
+\Delta_E=E-H
+$$
+
+### Recalculation of Mixed Matching
+
+Following entire-home grouping, mixed matching
+is recalculated at the group level.
+
+Let $C_k$ denote a private-room group and $W_j$
+denote an entire-home group.
+
+The maximum cross-group distance is defined as:
+
+$$
+D(C_k,W_j)=
+\max_{\substack{i\in C_k\\l\in W_j}}d_{il}
+$$
+
+A candidate group-level match requires agreement
+in host identifier and cleaned description,
+together with:
+
+$$
+D(C_k,W_j)\leq300
+$$
+
+Existing listing-level mixed candidates are
+reused to establish whether every member of
+the entire-home group is compatible with the
+private-room group.
+
+Let $M_{kj}^{D}$ denote the group-level
+candidate-matching indicator.
+
+A mixed match is accepted only when:
+
+$$
+M_{kj}^{D}=1,\qquad
+\sum_jM_{kj}^{D}=1,\qquad
+\sum_kM_{kj}^{D}=1
+$$
+
+Let $O_D$ denote the total number of accepted
+group-level mixed matches.
+
+The estimated number of residential units
+under Scenario D is:
+
+$$
+N_D=H+G-O_D
+$$
+
+Recalculating mixed matching ensures that
+overlaps are deducted using the updated
+group structure rather than the original
+listing-level relationships.
+
+```{python}
+#| label: q3-cell-11
+#| echo: true
+entire['clean_name']=entire.name.map(clean_text)
+entire['bathroom_key']=entire.bathrooms.map(lambda x: '' if pd.isna(x) else str(float(x)))
+entire.loc[entire.bathroom_key.eq(''),'bathroom_key']=entire.bathrooms_text.map(clean_text)
+structure=['property_type','bedrooms','bathroom_key','beds','accommodates']
+whole_keys=keys+['clean_name']+structure
+whole_valid=entire.eligible & entire.clean_name.ne('') & entire.bathroom_key.ne('') & entire[structure].notna().all(axis=1)
+whole_valid &= entire.property_type.astype(str).str.strip().ne('')
+print('Entire listings eligible for strict matching:',int(whole_valid.sum()),'of',E)
+blocks=entire.loc[whole_valid]
+repeated=blocks.duplicated(whole_keys,keep=False)
+whole_blocks=list(blocks.loc[repeated].groupby(whole_keys,sort=True))
+whole_singletons=entire.index.difference(blocks.loc[repeated].index)
+
+def estimate_D(distance, result, mixed_candidates):
+    """Add strict entire-home matching and recompute unique mixed links."""
+    groups=[[idx] for idx in whole_singletons]
+    for _,block in whole_blocks:
+        labels=fcluster(linkage(block[['x','y']].to_numpy(),method='complete'),t=distance,criterion='distance')
+        groups.extend(cluster.index.tolist() for _,cluster in block.groupby(labels))
+    assert sum(map(len,groups))==E and len({idx for g in groups for idx in g})==E
+    rows=[]
+    for gid,indices in enumerate(groups,1):
+        for idx in indices:
+            rows.append({'entire_group_id':gid,'entire_listing_id':entire.at[idx,'id'],'group_size':len(indices)})
+    members=pd.DataFrame(rows)
+    # Existing mixed candidates already satisfy host, text and every private-to-entire distance.
+    # A consolidated entire group is eligible only if all of its listings match the private group.
+    links=mixed_candidates.merge(members,on='entire_listing_id',validate='many_to_one')
+    links=links.groupby(['group_id','entire_group_id','group_size'],as_index=False).agg(matched_listings=('entire_listing_id','nunique'),max_distance_m=('max_distance_m','max'))
+    links=links[links.matched_listings.eq(links.group_size)].copy()
+    unique=~links.group_id.duplicated(keep=False)&~links.entire_group_id.duplicated(keep=False)
+    matches_D=links.loc[unique].copy()
+    H=len(groups)
+    G=result['private_groups']
+    O=len(matches_D)
+    assert 0<=O<=min(H,G)
+    summary={'distance_m':distance,'entire_groups':H,'entire_reductions':E-H,'mixed_candidate_pairs_D':len(links),'mixed_matches_D':O,'D':H+G-O}
+    return summary,members,links,matches_D
+
+main_D,whole_membership,links_D,matches_D=estimate_D(DISTANCE,main,candidates)
+display(pd.Series(main_D).to_frame('Count'))
+if EXPORT_LISTING_LEVEL_AUDITS:
+    whole_membership.to_csv(Q3_OUT / 'Q3_entire_group_membership.csv', index=False)
+    links_D.to_csv(Q3_OUT / 'Q3_mixed_candidates_D.csv', index=False)
+    matches_D.to_csv(Q3_OUT / 'Q3_unique_mixed_matches_D.csv', index=False)
+pd.DataFrame([main_D]).to_csv(Q3_OUT/'Q3_entire_check.csv',index=False)
+audit=whole_membership[whole_membership.group_size.gt(1)].merge(entire,left_on='entire_listing_id',right_on='id')
+audit_cols=['entire_group_id','entire_listing_id','host_id','name','property_type','bedrooms','bathroom_key','beds','accommodates','latitude','longitude','description']
+if EXPORT_LISTING_LEVEL_AUDITS:
+    audit[audit_cols].to_csv(Q3_OUT / 'Q3_entire_candidate_audit.csv', index=False)
+if EXPORT_LISTING_LEVEL_AUDITS and not audit.empty:
+    sample_ids=audit.entire_group_id.drop_duplicates().sample(n=min(5,audit.entire_group_id.nunique()),random_state=42)
+    display(audit.loc[audit.entire_group_id.isin(sample_ids),audit_cols[:-1]])
+```
+
+### Results and Interpretation
+
+Of 34,021 entire-home listings, 31,044 are eligible for strict matching. Grouping yields 33,810 groups (211 fewer; 0.62%). Recalculated mixed candidates number 257, with 86 accepted matches. Thus $N_D=33,810+12,210-86=45,934$, a 5.33% reduction from A. Strict criteria may miss duplicates.
+
+## Scenario Comparison and Distance Sensitivity
+
+### Methodology
+
+The four residential-unit estimation scenarios are compared to assess how alternative property-matching assumptions influence the estimated residential reach of the proposed regulation.
+
+Scenarios A–C constitute the primary estimation framework, while Scenario D provides a supplementary assessment of potential duplication among entire-home listings.
+
+A distance sensitivity analysis is subsequently conducted by reducing the spatial matching threshold from 300 metres to 250 metres.
+
+Private-room grouping, entire-home grouping and mixed matching are recalculated under the narrower threshold, while the baseline professional-host classification, textual requirements and structural matching criteria remain unchanged.
+
+This approach isolates the influence of the spatial distance threshold within the specified matching framework.
+
+The resulting differences are interpreted as sensitivity to methodological assumptions rather than statistical uncertainty or independently validated property counts.
+
+### Scenario Comparison
+
+The unadjusted Scenario A is used as the reference
+for evaluating the influence of alternative
+property-matching assumptions.
+
+For each scenario $s\in\{A,B,C,D\}$, the absolute
+reduction relative to Scenario A is:
+
+$$
+\Delta_s=N_A-N_s
+$$
+
+The corresponding percentage reduction is:
+
+$$
+r_s=\frac{N_A-N_s}{N_A}\times100\%
+$$
+
+These reductions quantify the influence of the
+specified matching rules on the estimated number
+of residential units, rather than the verified
+prevalence of duplicate listings.
+
+### Distance Sensitivity Analysis
+
+Let $d$ denote the spatial matching threshold,
+where:
+
+$$
+d\in\{250,300\}
+$$
+
+The scenario estimates can be expressed as
+functions of the distance threshold:
+
+$$
+N_A(d)=E+R
+$$
+
+$$
+N_B(d)=E+G(d)
+$$
+
+$$
+N_C(d)=E+G(d)-O(d)
+$$
+
+$$
+N_D(d)=H(d)+G(d)-O_D(d)
+$$
+
+The absolute change resulting from the narrower
+distance threshold is:
+
+$$
+\delta_s=N_s(250)-N_s(300)
+$$
+
+The corresponding relative change is:
+
+$$
+q_s=
+\frac{N_s(250)-N_s(300)}
+{N_s(300)}
+\times100\%
+$$
+
+All grouping and mixed-matching procedures are
+recalculated under the alternative distance
+threshold while other matching assumptions
+remain unchanged.
+
+```{python}
+#| label: q3-cell-13
+scenarios=pd.DataFrame({'Scenario':['A: No matching','B: Private-room matching','C: Plus unique mixed matching','D: Supplementary entire-home check'],
+'Entire-home units':[E,E,E,main_D['entire_groups']],
+'Private-room units':[R,main['private_groups'],main['private_groups'],main['private_groups']],
+'Mixed overlap deducted':[0,0,main['unique_mixed_matches'],main_D['mixed_matches_D']],
+'Estimated units':[main['A'],main['B'],main['C'],main_D['D']]})
+scenarios['Reduction vs A (%)']=100*(main['A']-scenarios['Estimated units'])/main['A']
+display(scenarios.round(2))
+scenarios.to_csv(Q3_OUT/'Q3_scenarios.csv',index=False)
+fig,ax=plt.subplots(figsize=(9.2,4.8))
+bars=ax.bar(['A: No matching','B: Private-room\nmatching','C: Plus unique\nmixed matching','D: Entire-home\ncheck (supplement)'],scenarios['Estimated units'],color=[GREY,BLUE,RED,MID],width=.64)
+ax.bar_label(bars,labels=[f'{v:,}' for v in scenarios['Estimated units']],padding=5,fontsize=11)
+ax.set(ylim=(0,main['A']*1.15),ylabel='Estimated residential units',title='Potential residential policy reach: conditional scenarios')
+ax.yaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.grid(axis='y',alpha=.15)
+ax.set_axisbelow(True)
+finish_q3(fig,'Q3_scenarios.png')
+narrow,_,narrow_candidates,_=estimate(250)
+narrow_D,_,_,_=estimate_D(250,narrow,narrow_candidates)
+robustness=pd.DataFrame([{**narrow,**narrow_D},{**main,**main_D}])[['distance_m','A','B','C','entire_reductions','mixed_matches_D','D']]
+display(robustness)
+robustness.to_csv(Q3_OUT/'Q3_robustness.csv',index=False)
+print(f'Potential exposure: {len(affected):,} listings, including {len(affected)-E-R:,} outside the residential estimate.')
+print(f'Conditional scenario span: {scenarios["Estimated units"].min():,}–{scenarios["Estimated units"].max():,} residential units (not verified bounds).')
+```
+
+### Results and Interpretation
+
+At 300 m, A–D yield 48,522, 46,231, 46,145 and 45,934 units. Private-room grouping accounts for 88.52% of the A–D adjustment. At 250 m, B, C and D increase by 108, 111 and 123 respectively; D changes by 0.27%. Aggregate stability across two distances does not validate individual matches.
+
+### Interpretation of the Conditional Scenario Span
+
+The four baseline matching scenarios produce a conditional residential-unit span of 45,934–48,522 units.
+
+This span represents the variation in estimated residential counts under the specified property-matching assumptions.
+
+It is not a statistical confidence interval, a prediction interval or a verified lower and upper bound on the actual number of distinct residential properties.
+
+False-positive matches may reduce the estimated count excessively, while false-negative matches may leave genuine duplication unresolved.
+
+Furthermore, the scenario span is conditional on the baseline professional-host classification inherited from Q2 and does not incorporate uncertainty arising from alternative classification thresholds.
+
+The results should therefore be interpreted as a set of transparent, assumption-dependent estimates of potential residential policy reach.
+
+## Geographical Distribution of Potential Regulatory Exposure
+
+### Methodology
+
+To examine the spatial distribution of potential policy exposure, listings associated with potentially professional hosts are aggregated by their recorded administrative areas using the `neighbourhood_cleansed` field.
+
+The analysis covers all 32 London boroughs and the City of London.
+
+For each administrative area, four indicators are calculated: the total number of observed Airbnb listings, the number of listings associated with potentially professional hosts, the corresponding entire-home subset and the proportion of listings associated with potentially professional hosts.
+
+Absolute listing counts are used to examine the geographical concentration of potential regulatory workload, while relative shares provide information about the local composition of the Airbnb market.
+
+Borough-level statistics are subsequently linked to the supplied London borough boundary GeoPackage for spatial visualisation.
+
+The analysis remains at the listing level rather than allocating conditionally matched residential units to individual boroughs. Consequently, the results represent potential listing exposure rather than verified residential properties, registration requirements or housing pressure.
+
+For each administrative area $b$, let $L_b$
+denote the total number of observed listings,
+$P_b$ the number of potentially affected listings,
+and $E_b$ the corresponding entire-home subset.
+
+The local professional listing share is:
+
+$$
+s_b=\frac{P_b}{L_b}\times100\%
+$$
+
+The contribution of each administrative area
+to London-wide potential listing exposure is:
+
+$$
+c_b=
+\frac{P_b}{\sum_{j\in\mathcal{B}}P_j}
+\times100\%
+$$
+
+The entire-home proportion within the potentially
+affected listing population is:
+
+$$
+e_b=\frac{E_b}{P_b}\times100\%
+$$
+
+These indicators distinguish absolute exposure,
+local market composition and geographical
+concentration.
+
+### Geographical Concentration
+
+Administrative areas are ranked in descending
+order according to their potentially affected
+listing counts.
+
+The concentration ratio for the top $k$
+administrative areas is defined as:
+
+$$
+CR_k=
+\frac{\sum_{i=1}^{k}P_{(i)}}
+{\sum_{b\in\mathcal{B}}P_b}
+\times100\%
+$$
+
+where $P_{(i)}$ denotes the potentially affected
+listing count of the administrative area ranked
+in position $i$.
+
+This indicator measures the geographical
+concentration of potential listing exposure.
+
+```{python}
+#| label: fig-regulatory-exposure
+#| fig-cap: "Potentially affected listings by borough and the ten highest-count areas."
+# Borough-level policy exposure
+borough = 'neighbourhood_cleansed'
+
+q3_borough_exposure = pd.DataFrame({
+    'All listings': q3_listing_base.groupby(borough).id.nunique(),
+    'Potentially affected listings': affected.groupby(borough).id.nunique(),
+    'Entire-home listings': entire.groupby(borough).id.nunique()
+}).fillna(0).astype(int)
+
+q3_borough_exposure['Professional share (%)'] = (
+    100 * q3_borough_exposure['Potentially affected listings'] / q3_borough_exposure['All listings']
+)
+
+q3_borough_exposure = q3_borough_exposure.sort_values(
+    'Potentially affected listings', ascending=False
+)
+
+print('Administrative areas:', len(q3_borough_exposure))
+print('Missing borough labels:', affected[borough].isna().sum())
+
+assert q3_borough_exposure['Potentially affected listings'].sum() + affected[borough].isna().sum() == len(affected)
+assert q3_borough_exposure['Entire-home listings'].sum() + entire[borough].isna().sum() == E
+
+display(q3_borough_exposure.round(2))
+q3_borough_exposure.to_csv(Q3_OUT / 'Q3_borough_exposure.csv')
+
+print('Top-three share:',
+      round(100 * q3_borough_exposure['Potentially affected listings'].head(3).sum()
+            / len(affected), 2), '%')
+
+
+# Create figure
+
+fig, (axmap, ax) = plt.subplots(
+    1, 2,
+    figsize=(14, 6.6),
+    gridspec_kw={'width_ratios': [1.18, 1]}
+)
+
+
+# Read London borough boundaries
+q3_london = london_boundaries.copy()
+
+names = set(q3_borough_exposure.index.str.lower())
+
+name_col = max(
+    [c for c in q3_london.columns if c != 'geometry'],
+    key=lambda c: q3_london[c].astype(str).str.lower().isin(names).sum()
+)
+
+lookup = q3_borough_exposure.reset_index()
+lookup['join_name'] = lookup[borough].str.lower()
+q3_london['join_name'] = q3_london[name_col].astype(str).str.lower()
+
+q3_london = q3_london.merge(
+    lookup,
+    on='join_name',
+    how='left',
+    validate='many_to_one'
+)
+
+assert q3_london['Potentially affected listings'].notna().all(), \
+    'Check borough names in boundary file.'
+
+
+# Left: Potentially affected listings by borough
+q3_london.plot(
+    column='Potentially affected listings',
+    ax=axmap,
+    cmap='Blues',
+    edgecolor='white',
+    linewidth=0.5,
+    legend=True,
+    legend_kwds={
+        'shrink': 0.65,
+        'label': 'Affected listings'
+    }
+)
+
+axmap.set_title('Potentially affected listings by area')
+axmap.set_aspect('equal')
+axmap.set_axis_off()
+
+
+# North arrow
+axmap.annotate(
+    'N',
+    xy=(0.95, 0.97),
+    xytext=(0.95, 0.86),
+    xycoords='axes fraction',
+    ha='center',
+    arrowprops={'arrowstyle': '->'}
+)
+
+
+# Scale bar
+axmap.add_artist(
+    AnchoredSizeBar(
+        axmap.transData,
+        10000,
+        '10 km',
+        'lower left',
+        pad=0.4,
+        color='#333333',
+        frameon=False,
+        size_vertical=180
+    )
+)
+
+
+# Right: Top 10 administrative areas
+top = q3_borough_exposure.head(10).iloc[::-1]
+y = np.arange(len(top))
+
+ax.barh(
+    y,
+    top['Potentially affected listings'],
+    height=0.65,
+    color=MID,
+    label='All affected listings'
+)
+
+ax.barh(
+    y,
+    top['Entire-home listings'],
+    height=0.4,
+    color=BLUE,
+    label='Entire-home subset'
+)
+
+ax.set_yticks(y, top.index)
+ax.set_xlabel('Listings')
+ax.set_title('Top 10 administrative areas')
+
+ax.legend(loc='lower right', frameon=False, fontsize=9)
+ax.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+ax.grid(axis='x', alpha=0.12)
+ax.set_axisbelow(True)
+
+for j, v in enumerate(top['Potentially affected listings']):
+    ax.text(
+        v + max(top['Potentially affected listings']) * 0.015,
+        j,
+        f'{v:,}',
+        va='center',
+        fontsize=9
+    )
+
+ax.set_xlim(0, max(top['Potentially affected listings']) * 1.19)
+
+fig.suptitle(
+    'Where potential registration workload is concentrated',
+    fontsize=15,
+    y=1.01
+)
+
+finish_q3(fig, 'Q3_spatial_exposure.png')
+```
+
+See @fig-regulatory-exposure for the corresponding visual output.
+
+### Results and Interpretation
+
+Westminster (8,289), Kensington and Chelsea (4,442) and Camden (4,174) account for 16,905 listings (34.59% of baseline exposure). Westminster includes 6,836 entire-home listings. The City of London has the highest relative share (82.34%) but only 527 affected listings. Counts indicate potential listing exposure, not verified housing pressure.
+
+### Spatial Data Consistency
+
+All 33 administrative areas are represented in the borough-level summary, with no missing borough labels among the potentially affected listings.
+
+The aggregated listing counts are checked against the London-wide totals to ensure that no observations are lost during geographical aggregation.
+
+Borough-level statistics are joined to the supplied boundary dataset using standardised administrative area names. Merge validation and missing-value assertions are applied to prevent unintended duplication and identify unmatched boundary records.
+
+## Sensitivity to Host Classification
+
+### Methodology
+
+The residential-unit estimates in Q3 depend on the professional-host population identified in Q2. Changes in the classification parameters may therefore alter the population of listings potentially affected by the proposed regulation.
+
+To examine this inherited classification uncertainty, two sets of sensitivity results are reused from Q2:
+
+- Five fixed-weight scenarios with alternative occupancy intensity thresholds.
+- The full grid of 225 feasible combinations of intensity thresholds, HPI thresholds and classification weights.
+
+The first analysis examines sensitivity to the intensity threshold while holding the baseline weights and HPI threshold constant. The second examines the combined influence of alternative classification parameters.
+
+These results quantify variation in potentially affected listing counts rather than distinct residential-unit estimates.
+
+The residential matching procedures developed in Q3 are not repeated for every alternative classification scenario. Consequently, classification uncertainty and property-matching uncertainty are reported separately.
+
+### Classification-dependent Listing Exposure
+
+Let the Q2 classification parameter vector be:
+
+$$
+\boldsymbol{\theta}=(T_I,\tau,w)
+$$
+
+where $T_I$ denotes the intensity threshold,
+$\tau$ denotes the HPI threshold, and $w$
+denotes the scale weight.
+
+The scale threshold remains fixed at three
+listings.
+
+The potentially professional host population
+under a given parameter combination is:
+
+$$
+\mathcal P(\boldsymbol{\theta})
+=
+A\cup B(\boldsymbol{\theta})
+\cup C(\boldsymbol{\theta})
+$$
+
+The corresponding potentially affected listing
+population is:
+
+$$
+\mathcal L_P(\boldsymbol{\theta})
+=
+\left\{
+i\in\mathcal L:
+h_i\in\mathcal P(\boldsymbol{\theta})
+\right\}
+$$
+
+The total listing exposure is therefore:
+
+$$
+L_P(\boldsymbol{\theta})
+=
+\sum_{h\in\mathcal P(\boldsymbol{\theta})}S_h
+$$
+
+Changes in the classification parameters may
+alter the listing population entering the
+residential matching procedures in Q3.
+
+```{python}
+#| label: q3-cell-17
+q2_sensitivity = _q2_baseline_joint_sensitivity.copy()
+print('Inherited Q2 feasible scenarios:', len(q2_sensitivity))
+print('Potential listing range:', q2_sensitivity.Professional_Listings.min(),
+      'to', q2_sensitivity.Professional_Listings.max())
+q2_sensitivity[['Intensity_Threshold', 'HPI_Threshold', 'Scale_Weight', 'Professional_Listings']].to_csv(
+    Q3_OUT / 'Q3_inherited_Q2_joint_sensitivity.csv', index=False
+)
+q2_fixed = _q2_baseline_fixed_sensitivity[
+    ['Intensity_Threshold', 'Professional_Hosts', 'Professional_Listings']
+].rename(columns={
+    'Intensity_Threshold': 'Intensity threshold (nights)',
+    'Professional_Hosts': 'Potential professional accounts',
+    'Professional_Listings': 'Potentially affected listings',
+})
+display(q2_fixed)
+q2_fixed.to_csv(Q3_OUT / 'Q3_Q2_fixed_sensitivity.csv', index=False)
+assert q2_fixed.loc[
+    q2_fixed['Intensity threshold (nights)'].eq(_q2_baseline_intensity_threshold),
+    'Potentially affected listings'
+].iloc[0] == len(affected)
+print('Fixed-weight listing range:', q2_fixed['Potentially affected listings'].min(),
+      'to', q2_fixed['Potentially affected listings'].max())
+```
+
+### Fixed-weight Intensity Sensitivity
+
+Under the fixed-weight scenarios, the number of potentially affected listings ranges from 43,724 to 51,661.
+
+Increasing the intensity threshold from 90 to 190 nights reduces the identified host population by approximately 34.75%, while the associated listing population decreases by only 10.53%.
+
+This difference is consistent with the scale-based identification route, which retains hosts with at least three listings regardless of their estimated occupancy intensity.
+
+Consequently, changes in the intensity threshold primarily affect the inclusion of smaller host portfolios, while larger operators remain within the potentially professional population.
+
+The mean portfolio size among identified hosts increases from 3.55 listings under the 60-night threshold to 5.50 listings under the 190-night threshold.
+
+These results indicate that potential listing exposure is less sensitive to the tested intensity thresholds than the number of identified host accounts.
+
+### Joint Classification Sensitivity
+
+Across the 225 feasible classification scenarios inherited from Q2, the potentially affected listing population ranges from 43,172 to 52,477.
+
+Relative to the baseline estimate of 48,870 listings, this represents deviations of approximately −11.66% and +7.38%.
+
+The joint scenario span is wider than the fixed-weight intensity span of 43,724–51,661 listings, reflecting the additional influence of alternative HPI thresholds and classification weights.
+
+Across the full feasible parameter grid, potentially affected listings account for approximately 46.95%–57.07% of the observed London Airbnb listing population.
+
+The results indicate that a substantial proportion of the observed Airbnb market remains within potential policy scope across the tested classification assumptions.
+
+However, these values constitute a parameter-dependent scenario envelope rather than a statistical confidence interval.
+
+### Separation of Uncertainty Sources
+
+Let $N_s(\boldsymbol{\theta},d)$ denote the
+residential-unit estimate under classification
+parameters $\boldsymbol{\theta}$, distance
+threshold $d$ and matching scenario $s$.
+
+The current classification sensitivity analysis
+evaluates:
+
+$$
+L_P(\boldsymbol{\theta}),
+\qquad
+\boldsymbol{\theta}\in
+\Theta_{\mathrm{feasible}}
+$$
+
+The residential matching analysis evaluates:
+
+$$
+N_s(\boldsymbol{\theta}_0,d),
+\qquad
+d\in\{250,300\}
+$$
+
+where $\boldsymbol{\theta}_0$ represents the
+baseline classification parameters.
+
+Residential matching is not repeated for every
+alternative classification scenario.
+
+Consequently, the listing-level classification
+envelope and the conditional residential-unit
+span represent different sources of uncertainty
+and cannot be directly combined.
+
+## Methodological Limitations and Policy Implications
+
+Q2 identifies accounts using proxy indicators, not verified owners or commercial status. Q3 matches advertisements rather than verified dwellings. Coordinate anonymisation may exceed the assumed range; shared advertising templates and identical layouts can cause false merges, while inconsistent attributes and cross-account duplicates can cause missed matches. Without addresses or UPRNs, neither error can be quantified. The scenario spans are not confidence intervals or guaranteed bounds; classification uncertainty has not been propagated through all matching scenarios. Borough counts lack housing-stock denominators, and hotel/shared-room exclusions from residential matching do not establish legal exemptions.
+
+A verified register linking property identifiers, responsible operators and tax classifications would support further investigation. Prioritising areas with large listing counts is a screening strategy, not evidence of illegal operation or tax liability.
+
+### Conclusion
+
+The baseline covers 48,870 listings, of which 48,522 are entire-home or private-room listings. At 300 m, conditional residential estimates range from 45,934 to 48,522. Across alternative Q2 classifications, listing exposure ranges from 43,172 to 52,477; this is a separate unit of analysis. The findings support preliminary policy assessment, not verified property counts or tax revenue estimates.
+
+# Overall Conclusion
+
+The September 2026 snapshot reveals a London Airbnb market with substantial spatial and portfolio concentration. The reconstructed review-based trends suggest market expansion and a growing share of entire-home listings in recent first-review cohorts, although these measures do not establish historical listing activity or historical room types. Multi-listing accounts represent a minority of hosts but account for a majority of listings.
+
+The baseline hybrid classification identifies 12,186 potentially professional host accounts (23.73% of all accounts), associated with 48,870 listings (53.15% of the market). These estimates depend on the selected scale and intensity thresholds and do not establish legal or commercial status. Within this population, the residential matching scenarios yield conditional estimates of 45,934–48,522 units at 300 metres. Classification sensitivity and matching uncertainty remain distinct and cannot be combined directly. Together, these findings support preliminary assessment of regulatory exposure and geographical priorities, rather than verified dwelling counts, legal compliance or tax liability. Further validation would require reliable property identifiers and operator records.
+
+# Reproducibility and Final Validation
+
+Compare key results with the frozen snapshot. An intentional data update requires regenerating outputs and revising interpretation. These checks assess numerical consistency, not empirical model validity.
+
+```{python}
+#| label: final-validation
+#| echo: true
+checks = pd.DataFrame({
+    "Indicator": ["All listings", "All host accounts", "Selected scale weight", "Potential professional accounts",
+                  "Potentially affected listings", "Scenario A", "Scenario B", "Scenario C", "Scenario D",
+                  "Entire-home units (D)", "Feasible joint sensitivity scenarios"],
+    "Reproduced": [len(_q2_baseline_listings), len(_q2_baseline_hosts), _q2_selected_scale_weight,
+                   len(_q2_professional_ids), len(affected), *scenarios["Estimated units"].tolist(),
+                   main_D["entire_groups"], len(_q2_baseline_joint_sensitivity)],
+    "Original snapshot reference": [91954, 51348, 0.55, 12186, 48870, 48522, 46231, 46145, 45934, 33810, 225],
+})
+checks["Matches reference"] = np.isclose(checks["Reproduced"], checks["Original snapshot reference"])
+display(checks)
+if REQUIRE_ORIGINAL_SNAPSHOT:
+    assert checks["Matches reference"].all(), "A reproduced result differs from the original report. Investigate before submission."
+checks.to_csv("reproducibility_checks.csv", index=False)
+print("Validation completed. Review the figures and assumptions before rendering the QMD.")
+```
+
+## Validation Results
+
+The saved notebook output reports all eleven reference checks passing. `reproducibility_checks.csv` records the comparisons. A fresh execution is required to confirm reproducibility in the submission environment.
+
+# References {.unnumbered}
+
+## Research literature cited in the analysis
+
+Cosh, G. (2020) Short-term and holiday letting in London. Housing Research Note 2020/04. London: Greater London Authority. Available at: <https://www.london.gov.uk/media/4051/download> (Accessed: 13 December 2026).
+
+Gyódi, K. (2024) ‘The spatial patterns of Airbnb offers, hotels and attractions: are professional hosts taking over cities?’, Current Issues in Tourism, 27(17), pp. 2757–2782. <https://doi.org/10.1080/13683500.2023.2239428>.
+
+Shabrina, Z., Arcaute, E. and Batty, M. (2022) ‘Airbnb and its potential impact on the London housing market’, Urban Studies, 59(1), pp. 197–221. <https://doi.org/10.1177/0042098020970865>.
+
+Wachsmuth, D. and Weisler, A. (2018) ‘Airbnb and the rent gap: Gentrification through the sharing economy’, Environment and Planning A: Economy and Space, 50(6), pp. 1147–1170. <https://doi.org/10.1177/0308518X18778038>.
+
+## Additional research literature supplied for the policy briefing
+
+The following references are retained from the supplied bibliography; they are not presented as evidence for specific computational methods in this notebook.
+
+Bosma, J.R. (2022) ‘Platformed professionalization: Labor, assets, and earning a livelihood through Airbnb’, Environment and Planning A: Economy and Space, 54(4), pp. 595–610. <https://doi.org/10.1177/0308518X211063492>.
+
+Brown, J., Gariban, S., Belcher, E. and Washington-Ihieme, M. (2020) Core Values: The Future of Central London. London: Centre for London. Available at: <https://centreforlondon.org/publication/central-london/> (Accessed: 13 December 2026).
+
+Duso, T., Michelsen, C., Schaefer, M. and Tran, K.D. (2024) ‘Airbnb and rental markets: Evidence from Berlin’, Regional Science and Urban Economics, 106, article 104007. <https://doi.org/10.1016/j.regsciurbeco.2024.104007>.
+
+Hock, E.S., Blank, L., Fairbrother, H., Clowes, M., Castelblanco Cuevas, D., Booth, A., Clair, A. and Goyder, E. (2024) ‘Exploring the impact of housing insecurity on the health and wellbeing of children and young people in the United Kingdom: a qualitative systematic review’, BMC Public Health, 24, article 2453. <https://doi.org/10.1186/s12889-024-19735-9>.
+
+Travers, T., Sims, S. and Bosetti, N. (2016) Housing and Inequality in London. London: Centre for London. Available at: <https://centreforlondon.org/publication/housing-and-inequality-in-london/> (Accessed: 13 December 2026).
+
+## Policy Sources
+
+Greater London Authority (n.d.) Guidance on short term and holiday lets in London. Available at: <https://www.london.gov.uk/programmes-strategies/housing-and-land/improving-private-rented-sector/guidance-short-term-and-holiday-lets-london> (Accessed: 13 December 2026).
+
+## Data Sources
+
+Inside Airbnb (2026) London: Listings and reviews data, 17 September 2026 [Dataset]. Available at: <https://insideairbnb.com/get-the-data/> (Accessed: 13 December 2026).
+
+Ordnance Survey (n.d.) London Boroughs [Geospatial dataset]. London: Greater London Authority. Available at: <https://data.london.gov.uk/dataset/london-boroughs-e55pw> (Accessed: 13 December 2026).
+
+## Additional methodological sources cited in the analysis
+
+Inside Airbnb (n.d.) *Data assumptions*. Available at: <https://beta.insideairbnb.com/data-assumptions/>.
+
+Scottish Government (2019) *Research into the impact of short-term lets on communities across Scotland*, Appendix 1. Available at: <https://www.gov.scot/publications/research-impact-short-term-lets-communities-scotland/pages/8/>.
